@@ -176,16 +176,21 @@ router.post('/eligibility', async (req, res) => {
     if (key.length < 8) return res.status(400).json({ error: 'phone_required' });
     const s = await standing(key, (req.body || {}).name);
     res.set('Cache-Control', 'no-store');
-    res.json({ state: s.state, enroll: s.state === 'paid' || s.state === 'payable' ? undefined : await enrollUrl() });
+    res.json({ state: s.state, enroll: s.state === 'paid' || s.state === 'payable' ? undefined : await enrollUrl(),
+      /* a FREE partner seat says so (the page must not tell him "payment confirmed") */
+      free: !!(s.enr && s.enr.source === 'free'), partner: s.enr && s.enr.source === 'free' ? (s.enr.partner || '') : undefined });
   } catch (e) { console.error('[EXAM] eligibility', e.message); res.status(500).json({ error: 'server' }); }
 });
 
 /* the attempt that blocks a retake: finished (or abandoned) within 24 h */
-async function blocking(digits, now) {
+async function blocking(digits, now, seatFrom) {
   const since = new Date(now.getTime() - RETRY_HOURS * 3600 * 1000);
-  const last = await ExamAttempt.findOne({ phoneDigits: digits, startedAt: { $gte: since },
-    $or: [{ status: { $in: ['finished', 'abandoned'] } }, { status: 'started', startedAt: { $lt: new Date(now.getTime() - limitMs()) } }] })
-    .sort({ startedAt: -1 }).lean();
+  const q = { phoneDigits: digits, startedAt: { $gte: since },
+    $or: [{ status: { $in: ['finished', 'abandoned'] } }, { status: 'started', startedAt: { $lt: new Date(now.getTime() - limitMs()) } }] };
+  /* 6 Dec 2026: an UNPAID try made before the student had a seat (no certificate possible) does not make him
+     wait 24 h for his first official exam - e.g. a free partner seat Jennifer added after he tried */
+  if (seatFrom) q.$and = [{ $or: [{ paid: true }, { startedAt: { $gte: new Date(seatFrom) } }] }];
+  const last = await ExamAttempt.findOne(q).sort({ startedAt: -1 }).lean();
   if (!last) return null;
   const from = last.finishedAt || new Date(last.startedAt.getTime() + limitMs());
   const retryAt = new Date(new Date(last.startedAt).getTime() + RETRY_HOURS * 3600 * 1000);
@@ -216,7 +221,7 @@ router.post('/exam/start', async (req, res) => {
     /* same student, connection dropped: back to the SAME attempt, same clock */
     const open = await ExamAttempt.findOne({ phoneDigits: digits, status: 'started', startedAt: { $gte: new Date(now.getTime() - limitMs()) } }).sort({ startedAt: -1 });
     if (open && open.paid) return res.json({ attemptId: open._id, startedAt: open.startedAt, minutes: MINUTES, resumed: true, now });
-    const blk = await blocking(digits, now);
+    const blk = await blocking(digits, now, s.enr && s.enr.createdAt);
     if (blk) return res.status(409).json({ error: 'wait', hours: blk.hours, retryAt: blk.retryAt });
     let enr = s.enr;
     if (s.state === 'payable') {
@@ -348,7 +353,7 @@ async function listFor(req) {
   const A = {}; (await CertifiedAgent.find({ agentId: { $in: rows.map((r) => r.cert).filter(Boolean) } }).select('agentId status expiresAt').lean()).forEach((x) => { A[x.agentId] = x; });
   rows.forEach((r) => {
     const e = E[phoneKey(r.phone)];
-    r.paidNow = !!e; r.seat = e ? { source: e.source, ticketRef: e.ticketRef, name: e.name, by: e.by, note: e.note } : null;
+    r.paidNow = !!e; r.seat = e ? { source: e.source, ticketRef: e.ticketRef, name: e.name, by: e.by, note: e.note, partner: e.partner || '' } : null;
     const g = r.cert ? A[r.cert] : null;
     r.badge = g ? ((g.status === 'active' && g.expiresAt && new Date(g.expiresAt) < new Date()) ? 'expired' : g.status) : (r.cert ? 'none' : '');
   });
@@ -368,7 +373,7 @@ router.get('/admin/exams.csv', requirePin, async (req, res) => {
     const esc = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
     const BADGE = { pending: 'AN ATANT', active: 'AKTIF', suspended: 'SISPANN', revoked: 'ANILE', expired: 'EKSPIRE', none: 'PA ANREJISTRE' };
     const lines = ['Dat,Non,Telefon,Peman,Nòt,Pousantaj,Rezilta,Sètifika,Badj,Tan (minit),Estati,Mòd'].concat(rows.map((r) => [
-      new Date(r.startedAt).toISOString().replace('T', ' ').slice(0, 16), r.name, r.phone, r.paidNow ? 'PEYE' : 'PA PEYE', r.ok != null ? r.ok + '/' + r.n : '', r.pct != null ? r.pct + '%' : '',
+      new Date(r.startedAt).toISOString().replace('T', ' ').slice(0, 16), r.name, r.phone, r.paidNow ? (r.seat && r.seat.source === 'free' ? 'GRATIS (' + (r.seat.partner || 'patnè') + ')' : 'PEYE') : 'PA PEYE', r.ok != null ? r.ok + '/' + r.n : '', r.pct != null ? r.pct + '%' : '',
       r.passed === true ? 'PASE' : r.passed === false ? 'PA PASE' : '', r.cert || '', BADGE[r.badge] || '', r.seconds != null ? (r.seconds / 60).toFixed(1) : '', r.status, r.mode].map(esc).join(',')));
     res.set('Content-Type', 'text/csv; charset=utf-8'); res.set('Content-Disposition', 'attachment; filename="rezilta-egzamen-lajanmaker.csv"');
     res.send('﻿' + lines.join('\n'));
@@ -378,6 +383,7 @@ router.get('/admin/exams.csv', requirePin, async (req, res) => {
 /* ─── 10 Nov 2026: payments / seats / trainer code (console code) ─── */
 function enrView(e) {
   return { id: String(e._id), phone: e.phone, phoneKey: e.phoneKey, name: e.name, status: e.status, source: e.source, ticketRef: e.ticketRef,
+    partner: e.partner || '', freeDate: e.freeDate || '', approvedBy: e.approvedBy || '',
     eventTitle: e.eventTitle, buyerName: e.buyerName, buyerPhone: e.buyerPhone, ticketQty: e.ticketQty, paidAmount: e.paidAmount, note: e.note, by: e.by,
     createdAt: e.createdAt, releasedAt: e.releasedAt || null, history: (e.history || []).slice(-8), refunded: !!e.refunded,
     /* the buyer's name shares no word with the student's: worth a look (a gift or somebody else's payment) */
@@ -449,6 +455,50 @@ router.post('/admin/enrollments', requirePin, async (req, res) => {
     if (String(e.nameKey) !== nameKey(name)) return res.status(409).json({ error: 'already_enrolled', enrollment: enrView(e) });
     res.json({ enrollment: enrView(e) });
   } catch (e) { console.error('[ACAD] enrol', e.message); res.status(500).json({ error: 'server' }); }
+});
+/* ═══ 6 Dec 2026 (Jeffery, Option B): FREE SEATS FOR A PARTNER TRAINING, IN BULK ═══════════════════
+   "register multiple StarFlex students at once ... Each student should be able to take the official exam and
+   receive their certificate and badge after passing ... clearly marked FREE, with the partner name, date, and
+   approving administrator, and never counted as paid revenue ... also work for future free training sessions."
+   A FREE seat opens the official exam exactly like a paid one (activeSeat/hasPaidSeat accept any active seat),
+   but it carries source 'free', paidAmount 0, no ticket - nothing that reads payments ever sees it.
+   One line per student; each line is answered on its own (added / already has a seat / bad line). */
+router.post('/admin/enrollments/free-bulk', requirePin, async (req, res) => {
+  try {
+    const b = req.body || {}, by = clip(b.by, 60);
+    const partner = clip(b.partner, 80).replace(/\s+/g, ' '), approvedBy = clip(b.approvedBy, 60).replace(/\s+/g, ' ');
+    const freeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? String(b.date) : haitiYmd(new Date());
+    if (!by) return res.status(400).json({ error: 'name_required' });
+    if (partner.length < 2) return res.status(400).json({ error: 'partner_required' });
+    if (approvedBy.length < 2) return res.status(400).json({ error: 'approver_required' });
+    const list = Array.isArray(b.students) ? b.students.slice(0, 300) : [];
+    if (!list.length) return res.status(400).json({ error: 'students_required' });
+    const note = 'GRATIS · ' + partner + ' · ' + freeDate + ' · apwouve pa ' + approvedBy;
+    const out = [], seen = new Set();
+    for (const s of list) {
+      const name = clip(s && s.name, 120).replace(/\s+/g, ' '), phone = clip(s && s.phone, 40), key = phoneKey(phone);
+      const row = { name, phone };
+      if (name.length < 3) { out.push(Object.assign(row, { result: 'bad_name' })); continue; }
+      if (key.length !== 8) { out.push(Object.assign(row, { result: 'bad_phone' })); continue; }
+      if (seen.has(key)) { out.push(Object.assign(row, { result: 'duplicate_line' })); continue; }
+      seen.add(key);
+      const had = await activeSeat(key);
+      if (had && !had.refunded) { out.push(Object.assign(row, { result: 'already_enrolled', seat: had.source === 'free' ? 'free' : 'paid', seatName: had.name })); continue; }
+      if (had && had.refunded) await AcademyEnrollment.updateOne({ _id: had._id, status: 'active' }, { $set: { status: 'released', releasedAt: new Date() }, $push: { history: { action: 'released', note: 'ticket refunded', by: 'auto' } } });
+      try {
+        const e = await AcademyEnrollment.create({ phoneKey: key, phone, name, nameKey: nameKey(name), source: 'free', ticketRef: '', paidAmount: 0,
+          partner, freeDate, approvedBy, note, by,
+          history: [{ action: 'free', note, by }] });
+        out.push(Object.assign(row, { result: 'added', id: String(e._id) }));
+      } catch (e) {
+        if (e && e.code === 11000) out.push(Object.assign(row, { result: 'already_enrolled' }));
+        else out.push(Object.assign(row, { result: 'error' }));
+      }
+    }
+    console.log('[ACAD] free seats ' + partner + ' ' + freeDate + ' by ' + by + ' (approved ' + approvedBy + '): ' +
+      out.filter((x) => x.result === 'added').length + ' added / ' + out.length);
+    res.json({ partner, date: freeDate, approvedBy, added: out.filter((x) => x.result === 'added').length, results: out });
+  } catch (e) { console.error('[ACAD] free-bulk', e.message); res.status(500).json({ error: 'server' }); }
 });
 router.patch('/admin/enrollments/:id', requirePin, async (req, res) => {
   try {

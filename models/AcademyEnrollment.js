@@ -18,8 +18,13 @@ const enrollmentSchema = new mongoose.Schema({
   name: { type: String, default: '', trim: true, maxlength: 120 },          // fixed at the first official exam
   nameKey: { type: String, default: '', maxlength: 120 },
   status: { type: String, enum: ['active', 'released'], default: 'active', index: true },
-  /* 'ticket' = a confirmed paid Tikè Lakay ticket; 'manual' = Jennifer recorded a payment made another way */
-  source: { type: String, enum: ['ticket', 'manual'], required: true },
+  /* 'ticket' = a confirmed paid Tikè Lakay ticket; 'manual' = Jennifer recorded a payment made another way;
+     'free' = 6 Dec 2026 (Jeffery, Option B): a FREE seat for a partner training (StarFlex...) - never money */
+  source: { type: String, enum: ['ticket', 'manual', 'free'], required: true },
+  /* free seats only: which partner, the training date, and the administrator who approved it */
+  partner: { type: String, default: '', maxlength: 80 },
+  freeDate: { type: String, default: '', maxlength: 10 },
+  approvedBy: { type: String, default: '', maxlength: 60 },
   ticketRef: { type: String, default: '', index: true },
   eventId: { type: String, default: '' },
   eventTitle: { type: String, default: '' },
