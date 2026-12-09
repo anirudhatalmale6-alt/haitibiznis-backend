@@ -440,7 +440,7 @@ router.post('/buy-ticket', async (req, res) => {
     const fee = USD ? cents(subtotal * PLATFORM_FEE_PCT) : Math.round(subtotal * PLATFORM_FEE_PCT);
     const total = USD ? cents(subtotal + fee) : subtotal + fee;
     if (USD && total > 0) {
-      if (process.env.TL_INTL_SALES !== 'on') {
+      if (!(await require('../utils/intlSales').intlSalesOn())) {
         if (release) { await release(); release = null; }
         return res.status(403).json({ error: 'intl_sales_off', message: 'Lavant tikè pou evènman andeyò Ayiti poko louvri. / Ticket sales for events outside Haiti are not open yet.' });
       }

@@ -207,6 +207,29 @@ async function owedFor(ev) {
     if (t.commissionPlan === 'training30' && t.commissionResult === 'ok') ajan30 += Number(t.commissionAmount) || 0; });
   return { tickets, owed: Math.round((revenue - ajan30) * 100) / 100 };
 }
+/* International sales switch (console code). GET = state + who changed it; POST {on, by}. Logged. */
+router.get('/admin/intl-sales', requirePin, async (req, res) => {
+  try {
+    const TikeSetting = require('../models/TikeSetting');
+    const d = await TikeSetting.findOne({ key: 'intl_sales' }).lean();
+    const intlEvents = await Event.countDocuments({ country: { $nin: ['HT', null] }, status: 'published' });
+    res.set('Cache-Control', 'no-store');
+    res.json({ on: !!(d && d.on) || process.env.TL_INTL_SALES === 'on', forcedByEnv: process.env.TL_INTL_SALES === 'on', publishedIntlEvents: intlEvents, history: ((d && d.history) || []).slice(-10).reverse() });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+router.post('/admin/intl-sales', requirePin, async (req, res) => {
+  try {
+    const who = String((req.body && req.body.by) || '').trim().slice(0, 60);
+    if (!who) return res.status(400).json({ error: 'name_required' });
+    if (typeof (req.body || {}).on !== 'boolean') return res.status(400).json({ error: 'on_required' });
+    const TikeSetting = require('../models/TikeSetting');
+    await TikeSetting.updateOne({ key: 'intl_sales' }, { $set: { on: req.body.on }, $push: { history: { $each: [{ by: 'console:' + who, on: req.body.on, at: new Date() }], $slice: -50 } } }, { upsert: true });
+    require('../utils/intlSales').forget();
+    console.log('[TIKELAKAY] international sales ' + (req.body.on ? 'ON' : 'OFF') + ' by ' + who);
+    res.json({ ok: true, on: req.body.on });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.get('/admin/payouts', requirePin, async (req, res) => {
   try {
     const days = Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 90));
@@ -461,7 +484,7 @@ router.get('/:id', async (req, res) => {
     out.rsvpAttending = yes.reduce((a, r) => a + (r.guests || 1), 0);
     out.rsvpDeclined = rows.filter(r => r.response === 'no').length;
     /* Dec 2026: paid sales outside Haiti open only with TL_INTL_SALES=on (payments.js refuses them anyway) */
-    out.salesOpen = !((out.currency === 'USD' || (out.country && out.country !== 'HT')) && process.env.TL_INTL_SALES !== 'on');
+    out.salesOpen = !((out.currency === 'USD' || (out.country && out.country !== 'HT')) && !(await require('../utils/intlSales').intlSalesOn()));
     /* 6 Nov 2026: the event page tells an Ajan which rule applies (30% LajanMaker training vs 1.5%) */
     out.training30 = !!(out.trainingCommission && out.trainingCommission.enabled);
     res.json(out);
