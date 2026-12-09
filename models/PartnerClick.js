@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const s = new mongoose.Schema({
   partner: { type: String, required: true, maxlength: 30 },
   event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event' },
-  context: { type: String, enum: ['event', 'ticket', 'home', ''], default: '' },
+  context: { type: String, enum: ['event', 'ticket', 'home', 'toupatou', ''], default: '' },
   category: { type: String, maxlength: 20, default: '' },
   at: { type: Date, default: Date.now, index: true }
 });

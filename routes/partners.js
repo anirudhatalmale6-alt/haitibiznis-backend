@@ -16,8 +16,10 @@ router.get('/', async (req, res) => {
   try {
     await ensureSeed();
     const country = String(req.query.country || '').trim().toUpperCase();
+    const site = Partner.SITES.includes(req.query.site) ? req.query.site : '';
     const rows = await Partner.find({ active: true, url: { $ne: '' } }).sort({ sort: 1, name: 1 });
-    const list = rows.filter((p) => !p.countries || !p.countries.length || !country || p.countries.includes(country)).map((p) => p.publicView());
+    const list = rows.filter((p) => !p.countries || !p.countries.length || !country || p.countries.includes(country))
+      .filter((p) => !site || !p.sites || !p.sites.length || p.sites.includes(site)).map((p) => p.publicView());
     res.set('Cache-Control', 'public, max-age=60');
     res.json({ partners: list });
   } catch (e) { res.status(500).json({ error: 'server' }); }
@@ -30,7 +32,7 @@ router.post('/click', express.text({ type: '*/*', limit: '2kb' }), async (req, r
     const key = String(b.partner || '').toLowerCase();
     if (!/^[a-z0-9-]{2,30}$/.test(key) || !(await Partner.exists({ key, active: true }))) return res.status(204).end();
     const ev = mongoose.Types.ObjectId.isValid(String(b.eventId || '')) ? b.eventId : undefined;
-    await PartnerClick.create({ partner: key, event: ev, context: ['event', 'ticket', 'home'].includes(b.context) ? b.context : '',
+    await PartnerClick.create({ partner: key, event: ev, context: ['event', 'ticket', 'home', 'toupatou'].includes(b.context) ? b.context : '',
       category: Partner.CATEGORIES.includes(b.category) ? b.category : '' });
     res.status(204).end();
   } catch (e) { res.status(204).end(); }
@@ -51,7 +53,7 @@ async function clicksByPartner(days) {
 }
 function adminView(p, clicks) {
   return { key: p.key, name: p.name, icon: p.icon, categories: p.categories, url: p.url, cities: Object.fromEntries(p.cities || []),
-    countries: p.countries || [], active: p.active, sort: p.sort, clicks30: clicks[p.key] || 0,
+    countries: p.countries || [], sites: p.sites || [], templates: Object.fromEntries(p.templates || []), active: p.active, sort: p.sort, clicks30: clicks[p.key] || 0,
     updatedAt: p.updatedAt, history: (p.history || []).slice(-10).reverse() };
 }
 
@@ -61,7 +63,7 @@ router.get('/admin', async (req, res) => {
     const days = Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 30));
     const [rows, clicks] = await Promise.all([Partner.find().sort({ sort: 1, name: 1 }), clicksByPartner(days)]);
     res.set('Cache-Control', 'no-store');
-    res.json({ partners: rows.map((p) => adminView(p, clicks)), categories: Partner.CATEGORIES, days });
+    res.json({ partners: rows.map((p) => adminView(p, clicks)), categories: Partner.CATEGORIES, sites: Partner.SITES, days });
   } catch (e) { res.status(500).json({ error: 'server' }); }
 });
 
@@ -104,6 +106,21 @@ router.post('/admin', async (req, res) => {
     if (Array.isArray(b.countries)) {
       const cs = [...new Set(b.countries.map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
       if (cs.join() !== (p.countries || []).join()) { changes.push('countries: ' + (cs.join(', ') || 'all')); p.countries = cs; }
+    }
+    if (Array.isArray(b.sites)) {
+      const ss = [...new Set(b.sites.filter((x) => Partner.SITES.includes(x)))];
+      if (ss.join() !== (p.sites || []).join()) { changes.push('shown on: ' + (ss.join(', ') || 'both')); p.sites = ss; }
+    }
+    if (b.templates && typeof b.templates === 'object') {
+      const m = new Map();
+      for (const [k, v] of Object.entries(b.templates)) {
+        if (!Partner.CATEGORIES.includes(k)) continue;
+        const u = cleanUrl(String(v || '').replace(/\{(from|to|where|start|end|adults)\}/g, 'X'));   /* validate the URL shape */
+        if (u === null) return res.status(400).json({ error: 'bad_url' });
+        if (u) m.set(k, String(v).trim().slice(0, 600));
+      }
+      const before = JSON.stringify(Object.fromEntries(p.templates || [])), after = JSON.stringify(Object.fromEntries(m));
+      if (before !== after) { changes.push('search links: ' + ([...m.keys()].join(', ') || 'none')); p.templates = m; }
     }
     if (typeof b.active === 'boolean' && b.active !== p.active) {
       if (b.active && !p.url) return res.status(400).json({ error: 'link_required' });

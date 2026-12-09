@@ -5,7 +5,8 @@
    partner's own tracking is untouched; our click count is a beacon sent beside the click (PartnerClick).
    A homepage category tile appears only while it has at least one ACTIVE partner. Every change is logged. */
 const mongoose = require('mongoose');
-const CATEGORIES = ['hotels', 'travel', 'rides', 'dining', 'experiences', 'entertainment', 'training', 'shopping', 'car_rental'];
+const CATEGORIES = ['hotels', 'travel', 'flights', 'packages', 'rides', 'dining', 'experiences', 'entertainment', 'training', 'shopping', 'car_rental'];
+const SITES = ['tikelakay', 'toupatou'];      /* 9 Dec 2026: one approved link, shown on Tikè Lakay and/or TouPaTou */
 const historySchema = new mongoose.Schema({ _id: false, at: { type: Date, default: Date.now }, by: String, change: String }, { _id: false });
 const partnerSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true, match: /^[a-z0-9-]{2,30}$/ },
@@ -15,11 +16,16 @@ const partnerSchema = new mongoose.Schema({
   url: { type: String, default: '', maxlength: 600, trim: true },                 // the approved affiliate link
   cities: { type: Map, of: String, default: {} },                                // optional city links: 'miami' -> url
   countries: [{ type: String, match: /^[A-Z]{2}$/ }],                             // [] = everywhere outside Haiti
+  sites: [{ type: String, enum: SITES }],                                          // [] = both sites
+  /* optional search links per category, for partners whose affiliate link can carry a search (TouPaTou):
+     placeholders {from} {to} {where} {start} {end} {adults} - filled from the TouPaTou search form */
+  templates: { type: Map, of: String, default: {} },
   active: { type: Boolean, default: false },
   sort: { type: Number, default: 50 },
   history: { type: [historySchema], default: [] }
 }, { timestamps: true });
 partnerSchema.statics.CATEGORIES = CATEGORIES;
+partnerSchema.statics.SITES = SITES;
 /* the partners Jeffery listed (8 Dec): Expedia active with his approved link, the rest waiting for theirs */
 partnerSchema.statics.SEED = [
   { key: 'expedia', name: 'Expedia', icon: '🏨', categories: ['hotels', 'travel'], url: 'https://expedia.com/affiliate/MEp8EvO', active: true, sort: 1 },
@@ -42,6 +48,7 @@ partnerSchema.statics.seedIfEmpty = async function () {
 };
 partnerSchema.methods.publicView = function () {
   return { key: this.key, name: this.name, icon: this.icon, categories: this.categories, url: this.url,
-           cities: Object.fromEntries(this.cities || []), countries: this.countries || [] };
+           cities: Object.fromEntries(this.cities || []), countries: this.countries || [], sites: this.sites || [],
+           templates: Object.fromEntries(this.templates || []) };
 };
 module.exports = mongoose.model('Partner', partnerSchema);
