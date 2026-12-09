@@ -1,0 +1,47 @@
+/* ═══ AFFILIATE PARTNERS (Tikè Lakay USA, Dec 2026) ═══════════════════════════════════════════════════════════
+   Jeffery: "Jennifer must be able to add, update, activate, or deactivate affiliate links independently. Include
+   click tracking for Expedia and future approved partners such as Uber, Lyft, Booking.com, OpenTable, and others."
+   One row per partner. The affiliate link is used EXACTLY as the partner gave it (no wrapper, no redirect), so the
+   partner's own tracking is untouched; our click count is a beacon sent beside the click (PartnerClick).
+   A homepage category tile appears only while it has at least one ACTIVE partner. Every change is logged. */
+const mongoose = require('mongoose');
+const CATEGORIES = ['hotels', 'travel', 'rides', 'dining', 'experiences', 'entertainment', 'training', 'shopping', 'car_rental'];
+const historySchema = new mongoose.Schema({ _id: false, at: { type: Date, default: Date.now }, by: String, change: String }, { _id: false });
+const partnerSchema = new mongoose.Schema({
+  key: { type: String, required: true, unique: true, match: /^[a-z0-9-]{2,30}$/ },
+  name: { type: String, required: true, maxlength: 60, trim: true },
+  icon: { type: String, default: '🔗', maxlength: 8 },
+  categories: [{ type: String, enum: CATEGORIES }],
+  url: { type: String, default: '', maxlength: 600, trim: true },                 // the approved affiliate link
+  cities: { type: Map, of: String, default: {} },                                // optional city links: 'miami' -> url
+  countries: [{ type: String, match: /^[A-Z]{2}$/ }],                             // [] = everywhere outside Haiti
+  active: { type: Boolean, default: false },
+  sort: { type: Number, default: 50 },
+  history: { type: [historySchema], default: [] }
+}, { timestamps: true });
+partnerSchema.statics.CATEGORIES = CATEGORIES;
+/* the partners Jeffery listed (8 Dec): Expedia active with his approved link, the rest waiting for theirs */
+partnerSchema.statics.SEED = [
+  { key: 'expedia', name: 'Expedia', icon: '🏨', categories: ['hotels', 'travel'], url: 'https://expedia.com/affiliate/MEp8EvO', active: true, sort: 1 },
+  { key: 'booking', name: 'Booking.com', icon: '🛏️', categories: ['hotels'], sort: 2 },
+  { key: 'uber', name: 'Uber', icon: '🚗', categories: ['rides'], sort: 3 },
+  { key: 'lyft', name: 'Lyft', icon: '🚕', categories: ['rides'], sort: 4 },
+  { key: 'opentable', name: 'OpenTable', icon: '🍽️', categories: ['dining'], sort: 5 },
+  { key: 'viator', name: 'Viator', icon: '🎟️', categories: ['experiences'], sort: 6 },
+  { key: 'getyourguide', name: 'GetYourGuide', icon: '🧭', categories: ['experiences'], sort: 7 },
+  { key: 'ticketmaster', name: 'Ticketmaster', icon: '🎤', categories: ['entertainment'], sort: 8 },
+  { key: 'coursera', name: 'Coursera', icon: '🎓', categories: ['training'], sort: 9 },
+  { key: 'udemy', name: 'Udemy', icon: '📚', categories: ['training'], sort: 10 },
+  { key: 'discovercars', name: 'Discover Cars', icon: '🚙', categories: ['car_rental'], sort: 11 }
+];
+partnerSchema.statics.seedIfEmpty = async function () {
+  if (await this.estimatedDocumentCount() > 0) return 0;
+  const rows = this.SEED.map((p) => Object.assign({ history: [{ by: 'setup', change: 'created' + (p.active ? ' (active)' : '') }] }, p));
+  await this.insertMany(rows, { ordered: false }).catch(() => {});
+  return rows.length;
+};
+partnerSchema.methods.publicView = function () {
+  return { key: this.key, name: this.name, icon: this.icon, categories: this.categories, url: this.url,
+           cities: Object.fromEntries(this.cities || []), countries: this.countries || [] };
+};
+module.exports = mongoose.model('Partner', partnerSchema);

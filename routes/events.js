@@ -62,7 +62,7 @@ async function openEventFor(req, res, id) {
 // needs the COUNT of who is coming, never the rows. Only the organiser reads
 // those, through GET /:id/rsvps, behind their manage code.
 const TL_BASE = require('../utils/tlBase');
-const PRIVATE_FIELDS = '-moncashNumber -natcashNumber -organizerEmail -doorCode -rsvps -trainingCommission.setBy -trainingCommission.setAt';
+const PRIVATE_FIELDS = '-moncashNumber -natcashNumber -organizerEmail -doorCode -rsvps -trainingCommission.setBy -trainingCommission.setAt -payouts';
 const LIST_FIELDS = PRIVATE_FIELDS + ' -inviteImage -sponsors';
 
 /* Anything a stranger typed that ends up inside HTML. The share page below
@@ -89,6 +89,10 @@ router.post('/', async (req, res) => {
     const storeLink = body.storeLink, copyOf = body.copyOf, copyCode = body.copyManageCode;
     ['storeSlug', 'storeName', 'storeLink', 'copyOf', 'copyManageCode'].forEach((k) => delete body[k]);
 
+    delete body.payouts;               /* recorded by the console only */
+    /* Dec 2026 (Tikè Lakay USA): the country decides currency + payment methods (Event.applyMarket) */
+    const badMarket = Event.applyMarket(body, null);
+    if (badMarket) return res.status(400).json({ error: badMarket });
     const event = new Event(body);
     if (storeLink && (storeLink.slug || storeLink.code)) {
       const st = await storeBookingCheck(storeLink.slug, storeLink.code);
@@ -126,6 +130,11 @@ router.get('/', async (req, res) => {
     const { type, status, limit, skip } = req.query;
     const filter = { status: status || 'published' };
     if (type) filter.type = type;
+    /* Dec 2026 (Tikè Lakay USA): country + city filters for the homepage. HT also matches old events with no country. */
+    const ctry = String(req.query.country || '').trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(ctry)) filter.country = ctry === 'HT' ? { $in: ['HT', null] } : ctry;
+    const city = String(req.query.city || '').trim().slice(0, 60);
+    if (city) filter.city = new RegExp('^' + city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
     const events = await Event.find(filter)
       .sort({ date: -1 })
       .skip(parseInt(skip) || 0)
@@ -184,6 +193,62 @@ router.get('/admin/trainings', requirePin, async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+/* ═══ ORGANIZER PAYOUTS (Dec 2026, Tikè Lakay USA) ════════════════════════════════════════════════════════════
+   Jeffery: "Jennifer should be able to record the payout amount, status, date, and confirmation reference in her
+   existing console." The money is sent by HaitiBiznis (Zelle / bank / MonCash); this records it. Console code only.
+   The list shows each recent event with paid sales: what the organizer is owed (same rule as /sales) and what has
+   been recorded as sent. */
+async function owedFor(ev) {
+  const Transaction = require('../models/Transaction');
+  const rows = await Transaction.find({ event: ev._id, status: 'completed', totalAmount: { $gt: 0 } })
+    .select('qty ticketPrice commissionPlan commissionResult commissionAmount').lean();
+  let revenue = 0, ajan30 = 0, tickets = 0;
+  rows.forEach((t) => { const q = Number(t.qty) || 1; tickets += q; revenue += (Number(t.ticketPrice) || 0) * q;
+    if (t.commissionPlan === 'training30' && t.commissionResult === 'ok') ajan30 += Number(t.commissionAmount) || 0; });
+  return { tickets, owed: Math.round((revenue - ajan30) * 100) / 100 };
+}
+router.get('/admin/payouts', requirePin, async (req, res) => {
+  try {
+    const days = Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 90));
+    const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    const evs = await Event.find({ date: { $gte: since }, status: { $ne: 'draft' } })
+      .select('title date startTime organizer organizerPhone country currency city payouts status').sort({ date: -1 }).limit(300).lean();
+    const out = [];
+    for (const e of evs) {
+      const o = await owedFor(e);
+      if (!o.tickets && !(e.payouts || []).length) continue;
+      const paid = (e.payouts || []).filter((x) => x.status === 'paid').reduce((a, x) => a + (Number(x.amount) || 0), 0);
+      out.push({ _id: e._id, title: e.title, date: e.date, organizer: e.organizer || '', organizerPhone: e.organizerPhone || '',
+        country: e.country || 'HT', city: e.city || '', currency: e.currency || 'HTG', tickets: o.tickets, owed: o.owed,
+        paid: Math.round(paid * 100) / 100, balance: Math.round((o.owed - paid) * 100) / 100, payouts: e.payouts || [] });
+    }
+    res.set('Cache-Control', 'no-store');
+    res.json({ events: out });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+router.post('/:id/payouts', requirePin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const who = String(b.by || '').trim().slice(0, 60);
+    if (!who) return res.status(400).json({ error: 'name_required' });
+    const method = ['zelle', 'bank', 'moncash', 'natcash', 'other'].includes(b.method) ? b.method : null;
+    const amount = Math.round(Number(b.amount) * 100) / 100;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? String(b.date) : null;
+    const status = b.status === 'pending' ? 'pending' : 'paid';
+    const reference = String(b.reference || '').trim().slice(0, 80);
+    if (!method) return res.status(400).json({ error: 'method_required' });
+    if (!(amount > 0)) return res.status(400).json({ error: 'bad_amount' });
+    if (!date) return res.status(400).json({ error: 'date_required' });
+    if (status === 'paid' && reference.length < 3) return res.status(400).json({ error: 'reference_required' });
+    const ev = await Event.findById(req.params.id).select('currency title');
+    if (!ev) return res.status(404).json({ error: 'not_found' });
+    const rec = { method, amount, currency: ev.currency || 'HTG', date, reference, status, note: String(b.note || '').trim().slice(0, 200), by: 'console:' + who, at: new Date() };
+    await Event.updateOne({ _id: ev._id }, { $push: { payouts: rec } });
+    console.log('[TIKELAKAY] payout recorded ' + ev._id + ' "' + ev.title + '" ' + amount + ' ' + rec.currency + ' ' + method + ' ' + status + ' by ' + who);
+    res.json({ ok: true, payout: rec });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.post('/:id/training-commission', requirePin, async (req, res) => {
   try {
     const b = req.body || {};
@@ -395,6 +460,8 @@ router.get('/:id', async (req, res) => {
     out.rsvpGoing = yes.length;
     out.rsvpAttending = yes.reduce((a, r) => a + (r.guests || 1), 0);
     out.rsvpDeclined = rows.filter(r => r.response === 'no').length;
+    /* Dec 2026: paid sales outside Haiti open only with TL_INTL_SALES=on (payments.js refuses them anyway) */
+    out.salesOpen = !((out.currency === 'USD' || (out.country && out.country !== 'HT')) && process.env.TL_INTL_SALES !== 'on');
     /* 6 Nov 2026: the event page tells an Ajan which rule applies (30% LajanMaker training vs 1.5%) */
     out.training30 = !!(out.trainingCommission && out.trainingCommission.enabled);
     res.json(out);
@@ -413,13 +480,20 @@ router.put('/:id', async (req, res) => {
        editing the event, and the sold counts are money - they are moved by
        $inc from a confirmed payment and must not be settable by hand. */
     const body = { ...req.body };
-    ['manageSalt', 'manageHash', 'manageCode', 'rsvps', 'views', '_id', '__v', 'trainingCommission', 'storeSlug', 'storeName', 'storeLink', 'copyOf', 'copyManageCode'].forEach(k => delete body[k]);
+    ['manageSalt', 'manageHash', 'manageCode', 'rsvps', 'views', '_id', '__v', 'trainingCommission', 'storeSlug', 'storeName', 'storeLink', 'copyOf', 'copyManageCode', 'payouts'].forEach(k => delete body[k]);
     if (Array.isArray(body.tickets)) {
       const soldByName = {};
       (event.tickets || []).forEach(t => { soldByName[t.name] = t.sold || 0; });
       body.tickets = body.tickets.map(t => ({ ...t, sold: soldByName[t.name] || 0 }));
     }
 
+    /* the country decides the money: it cannot move once a ticket is sold (HTG tickets would become USD) */
+    if (body.country !== undefined && String(body.country).toUpperCase() !== (event.country || 'HT')) {
+      const sold = await require('../models/Transaction').countDocuments({ event: event._id, status: { $in: ['completed', 'pending'] } });
+      if (sold > 0) return res.status(409).json({ error: 'country_locked', message: 'Peyi a pa ka chanje: gen tikè ki deja vann. / The country cannot change: tickets are already sold.' });
+    }
+    const badMarket = Event.applyMarket(body, event);
+    if (badMarket) return res.status(400).json({ error: badMarket });
     const updated = await Event.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true })
       .select(PRIVATE_FIELDS);
     res.json(updated);
@@ -683,14 +757,16 @@ router.get('/:id/sales', async (req, res) => {
     }
     res.set('Cache-Control', 'no-store');
     res.json({
-      event: { _id: event._id, title: event.title, date: event.date, startTime: event.startTime, status: event.status },
+      event: { _id: event._id, title: event.title, date: event.date, startTime: event.startTime, status: event.status, currency: event.currency || 'HTG', country: event.country || 'HT' },
       totals: { tickets, revenue, fees, inside, free: freeN, capacity: (event.tickets || []).reduce((a, t) => a + (Number(t.qty) || 0), 0) },
       byTicket: Object.values(by).sort((a, b) => b.revenue - a.revenue),
       sales: list,
       doorCode: event.doorCode,
       /* 6 Nov 2026: on a LajanMaker training (30% switch), the Ajan's 30% is paid from the organizer's revenue */
       ajanTraining: { rate: 0.30, amount: Math.round(ajan30 * 100) / 100 },
-      payout: { amount: Math.round((revenue - ajan30) * 100) / 100, rule: 'after_event' }
+      payout: { amount: Math.round((revenue - ajan30) * 100) / 100, rule: 'after_event', currency: event.currency || 'HTG',
+        /* Dec 2026: what HaitiBiznis has already sent the organizer (recorded by Jennifer) */
+        records: (event.payouts || []).map((x) => ({ method: x.method, amount: x.amount, currency: x.currency, date: x.date, reference: x.reference, status: x.status })) }
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

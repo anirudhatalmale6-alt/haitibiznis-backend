@@ -104,6 +104,28 @@ const eventSchema = new mongoose.Schema({
      against the seats left (see routes/payments.js, lockTickets). Expires by
      itself after a few seconds, so a crash can never freeze sales. */
   ticketLock: { type: Date, default: null },
+  /* Dec 2026 - Tikè Lakay USA (built 5 Nov, approved 8 Dec): WHERE the event happens decides how it is paid, not
+     where the buyer is. Haiti = MonCash/NatCash/card in HTG; anywhere else = card ONLY, in USD, and NO Ajan
+     commission (Jeffery: "We will not use the Ajan model outside Haiti"). Set by Event.applyMarket() on
+     create/update - never trusted from the browser. Old events = HT/HTG. */
+  country: { type: String, default: 'HT', match: /^[A-Z]{2}$/ },
+  currency: { type: String, enum: ['HTG', 'USD'], default: 'HTG' },
+  /* the city, for the homepage filter ("Miami", "New York", "Pòtoprens"...): a short label, the place stays in location */
+  city: { type: String, default: '', maxlength: 60, trim: true },
+  /* Organizer payouts outside the platform (Zelle / bank / MonCash), recorded by Jennifer from her console
+     after the event. The money itself is sent by HaitiBiznis; this is the record of it. */
+  payouts: [{
+    _id: false,
+    method: { type: String, enum: ['zelle', 'bank', 'moncash', 'natcash', 'other'] },
+    amount: Number,
+    currency: { type: String, enum: ['HTG', 'USD'] },
+    date: String,                       // YYYY-MM-DD the money was sent
+    reference: { type: String, maxlength: 80 },
+    status: { type: String, enum: ['pending', 'paid'], default: 'paid' },
+    note: { type: String, maxlength: 200 },
+    by: { type: String, maxlength: 60 },
+    at: { type: Date, default: Date.now }
+  }],
   paymentMethods: {
     moncash: { type: Boolean, default: false },
     natcash: { type: Boolean, default: false },
@@ -206,4 +228,20 @@ eventSchema.methods.checkManageCode = function (raw) {
 eventSchema.index({ status: 1, date: -1 });
 eventSchema.index({ type: 1 });
 
+eventSchema.index({ country: 1, city: 1, status: 1, date: -1 });
+
+/* body = what the organizer sent; existing = the stored event on an update. Returns an error string or null. */
+eventSchema.statics.applyMarket = function (body, existing) {
+  const raw = body.country !== undefined ? body.country : (existing && existing.country) || 'HT';
+  const country = String(raw || 'HT').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(country)) return 'country_invalid';
+  body.country = country;
+  body.currency = country === 'HT' ? 'HTG' : 'USD';
+  if (country !== 'HT') {
+    body.paymentMethods = { moncash: false, natcash: false, card: true, manual: false };
+    body.koutyeEnabled = false;          // no Ajan outside Haiti
+  }
+  if (body.city !== undefined) body.city = String(body.city || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return null;
+};
 module.exports = mongoose.model('Event', eventSchema);

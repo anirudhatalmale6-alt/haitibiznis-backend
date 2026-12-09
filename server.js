@@ -72,6 +72,7 @@ app.use('/api/orders', require('./routes/orders'));
 app.use('/api/verify', require('./routes/verify'));
 app.use('/api/pos', require('./routes/pos'));
 app.use('/api/promo', require('./routes/promo'));
+app.use('/api/partners', require('./routes/partners'));   // Dec 2026: Tikè Lakay affiliate partners (Jennifer manages, click counts)
 
 /* Paid online classes. Registration, payment and access control only - the
    teaching stays in Google Classroom. See routes/courses.js. */

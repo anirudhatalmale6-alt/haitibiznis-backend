@@ -211,6 +211,8 @@ const KOUTYE_API = process.env.KOUTYE_API_URL || 'https://myplopplop-api.onrende
 async function creditAgent(txn) {
   try {
     if (!txn) return;
+    /* Dec 2026, Jeffery: "We will not use the Ajan model outside Haiti." A USD ticket (event abroad) pays no Ajan. */
+    if (txn.currency === 'USD') return;
     const key = process.env.INTERNAL_SERVICE_KEY;
     if (!key) {
       console.warn('[TIKELAKAY] no INTERNAL_SERVICE_KEY - agent commission skipped for ' +
@@ -349,7 +351,7 @@ async function reconcile(txn) {
      gain card support without any of them knowing Stripe exists. */
   let confirmed = false;
   if (txn.stripeSessionId) {
-    const out = await stripe.confirmCheckout(txn.stripeSessionId, txn.totalAmount, 'HTG');
+    const out = await stripe.confirmCheckout(txn.stripeSessionId, txn.totalAmount, txn.currency || 'HTG');
     if (!out.ok) {
       console.error('ticket reconcile: could not ask Stripe about ' +
         txn.referenceId + ' - leaving it pending. ' + out.error);
@@ -429,15 +431,30 @@ router.post('/buy-ticket', async (req, res) => {
       }
     }
 
-    const subtotal = ticket.price * quantity;
-    const fee = Math.round(subtotal * PLATFORM_FEE_PCT);
-    const total = subtotal + fee;
+    /* Dec 2026 (Tikè Lakay USA, built 5 Nov): an event OUTSIDE Haiti is sold in USD, by card only
+       (Event.applyMarket). Same 7.5% buyer fee, to the cent. International SALES stay closed until Jeffery
+       approves (TL_INTL_SALES=on opens them); free tickets are not a sale and stay open. */
+    const USD = event.currency === 'USD' || (event.country && event.country !== 'HT');
+    const cents = (n) => Math.round(n * 100) / 100;
+    const subtotal = USD ? cents(ticket.price * quantity) : ticket.price * quantity;
+    const fee = USD ? cents(subtotal * PLATFORM_FEE_PCT) : Math.round(subtotal * PLATFORM_FEE_PCT);
+    const total = USD ? cents(subtotal + fee) : subtotal + fee;
+    if (USD && total > 0) {
+      if (process.env.TL_INTL_SALES !== 'on') {
+        if (release) { await release(); release = null; }
+        return res.status(403).json({ error: 'intl_sales_off', message: 'Lavant tikè pou evènman andeyò Ayiti poko louvri. / Ticket sales for events outside Haiti are not open yet.' });
+      }
+      if (paymentMethod !== 'card') {
+        if (release) { await release(); release = null; }
+        return res.status(400).json({ error: 'card_only', message: 'Evènman sa a andeyò Ayiti: kat sèlman. / This event is outside Haiti: card only.' });
+      }
+    }
 
     if (total === 0) {
       const refId = genRef();
       const txn = new Transaction({
         event: eventId, ticketName, ticketPrice: ticket.price,
-        qty: quantity, totalAmount: 0, platformFee: 0,
+        qty: quantity, totalAmount: 0, platformFee: 0, currency: USD ? 'USD' : 'HTG',
         referenceId: refId, paymentMethod: 'free',
         status: 'completed', buyerName, buyerPhone, buyerEmail,
         phoneKey: phoneKey(buyerPhone),
@@ -465,7 +482,7 @@ router.post('/buy-ticket', async (req, res) => {
     const refId = genRef();
     const txn = new Transaction({
       event: eventId, ticketName, ticketPrice: ticket.price,
-      qty: quantity, totalAmount: total, platformFee: fee,
+      qty: quantity, totalAmount: total, platformFee: fee, currency: USD ? 'USD' : 'HTG',
       referenceId: refId, paymentMethod,
       buyerName, buyerPhone, buyerEmail, koutyeCode,
       phoneKey: phoneKey(buyerPhone),
@@ -490,7 +507,7 @@ router.post('/buy-ticket', async (req, res) => {
         return res.status(503).json({ error: 'Kat kredi pa disponib pou kounye a.' });
       }
       const sess = await stripe.createCheckout({
-        amount: total, currency: 'HTG',
+        amount: total, currency: USD ? 'USD' : 'HTG',
         label: `${event.title} — ${ticketName}${quantity > 1 ? ' x' + quantity : ''}`,
         reference: refId,
         successUrl: returnUrl,
@@ -647,7 +664,7 @@ async function handleWebhook(req, res) {
   }
 }
 
-const EVENT_FIELDS = 'title date startTime endTime location typeEmoji typeLabel gradient status';
+const EVENT_FIELDS = 'title date startTime endTime location typeEmoji typeLabel gradient status country currency city';
 
 /* "It only asks for my phone number."
  *
@@ -741,6 +758,7 @@ router.get('/my-tickets', async (req, res) => {
         ticketName: current.ticketName,
         qty: current.qty,
         totalAmount: current.totalAmount,
+        currency: current.currency || 'HTG',
         buyerName: current.buyerName || '',
         paidAt: current.paidAt || null,
         used: !!current.usedAt,
@@ -874,6 +892,7 @@ function checkPayload(txn, event, pass) {
     ticketName: txn.ticketName,
     qty: txn.qty,
     totalAmount: txn.totalAmount,
+    currency: txn.currency || 'HTG',
     paidAt: txn.paidAt || null,
     used: !!txn.usedAt,
     usedAt: txn.usedAt || null,

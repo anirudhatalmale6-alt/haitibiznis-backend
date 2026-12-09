@@ -7,6 +7,8 @@ const transactionSchema = new mongoose.Schema({
   qty: { type: Number, default: 1 },
   totalAmount: { type: Number, required: true },
   platformFee: { type: Number, default: 0 },
+  /* Dec 2026 (Tikè Lakay USA): HTG for events in Haiti, USD (card only) for events abroad - from the event, never the browser */
+  currency: { type: String, enum: ['HTG', 'USD'], default: 'HTG' },
   referenceId: { type: String, required: true, unique: true },
   sipTransactionId: { type: String },
   // 'free' belongs here: buy-ticket writes it for a zero-price ticket, and
