@@ -7,7 +7,7 @@ const app = express();
 
 app.use(cors({
   origin: function(origin, callback) {
-    const allowed = ['https://haitibiznis.com', 'https://www.haitibiznis.com', 'https://tikelakay.com', 'https://www.tikelakay.com', 'https://msouwout.com', 'https://www.msouwout.com', 'https://myplopplop.com', 'https://www.myplopplop.com', 'http://localhost:3000', 'http://127.0.0.1:5500'];
+    const allowed = ['https://haitibiznis.com', 'https://www.haitibiznis.com', 'https://tikelakay.com', 'https://www.tikelakay.com', 'https://msouwout.com', 'https://www.msouwout.com', 'https://myplopplop.com', 'https://www.myplopplop.com', 'https://toupatou.global', 'https://www.toupatou.global', 'https://fly.toupatou.global', 'http://localhost:3000', 'http://127.0.0.1:5500'];
     if (!origin || allowed.includes(origin) || origin.endsWith('.onrender.com') || origin.endsWith('.trycloudflare.com') || origin.endsWith('.github.io')) {
       callback(null, true);
     } else {
@@ -73,6 +73,7 @@ app.use('/api/verify', require('./routes/verify'));
 app.use('/api/pos', require('./routes/pos'));
 app.use('/api/promo', require('./routes/promo'));
 app.use('/api/partners', require('./routes/partners'));   // Dec 2026: Tikè Lakay affiliate partners (Jennifer manages, click counts)
+app.use('/api/toupatou', require('./routes/toupatou'));   // Dec 2026: TouPaTou price calendar + airport comparison (Travelpayouts Data API, token in console)
 
 /* Paid online classes. Registration, payment and access control only - the
    teaching stays in Google Classroom. See routes/courses.js. */
