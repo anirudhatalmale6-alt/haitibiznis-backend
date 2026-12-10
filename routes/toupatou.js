@@ -207,6 +207,67 @@ router.post('/alerts/:id/stop', async (req, res) => {
   res.json({ ok: true, alert: alertView(a) });
 });
 
+/* ═══ VOICE (10 Dec 2026, inside the TouPaTou AI milestone) ════════════════════════════════════════════════════
+   Jeffery: "Add a microphone button for AI voice search and optional spoken responses ... especially Haitian Creole."
+   Phones' built-in voice typing has no Kreyòl, so the audio comes here and goes to OpenAI on Jeffery's own key
+   (OPENAI_API_KEY, the flyer AI's key). Tested 10 Dec: gpt-4o-transcribe returned a spoken Kreyòl request word for
+   word (whisper-1 turned it into French). Spoken answers use the voice already approved for the Tikè Lakay tutorials.
+   Nothing is stored: the audio is passed through and dropped. */
+const multer = require('multer');
+const audioUp = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024, files: 1 },
+  fileFilter: (req, f, cb) => cb(null, /^audio\/|^video\/webm|^application\/octet-stream/.test(f.mimetype || '')) });
+const STT_HINT = { ht: 'Yon moun k ap pale Kreyòl ayisyen pou chèche yon vòl, otèl oswa machin. Pòtoprens, Okap, Jakmèl, Mayami.',
+  fr: 'Une personne cherche un vol, un hôtel ou une voiture. Port-au-Prince, Cap-Haïtien, Miami.', en: 'A traveller asks for flights, hotels or car rentals. Port-au-Prince, Cap-Haitien, Miami.',
+  es: 'Una persona busca un vuelo, hotel o auto. Puerto Príncipe, Cabo Haitiano, Miami.', pt: 'Uma pessoa procura voo, hotel ou carro. Porto Príncipe, Cabo Haitiano, Miami.' };
+const VOICE_INS = {
+  ht: 'You are a native Haitian Creole speaker from Port-au-Prince. Speak Haitian Creole (Kreyòl ayisyen) fluidly and naturally, warm and friendly, like a Haitian radio host explaining something to a friend. Link the words smoothly into full sentences, no robotic pauses between words, no French accent. Relaxed, medium-slow pace.',
+  en: 'Warm, clear, friendly travel assistant. Medium pace.',
+  fr: 'Voix chaleureuse et claire d’assistante de voyage, en français standard. Phrases fluides et naturelles, rythme moyen.',
+  es: 'Voz cálida y clara de asistente de viajes, en español latinoamericano neutro. Frases fluidas y naturales, ritmo medio.',
+  pt: 'Voz calorosa e clara de assistente de viagens, em português do Brasil. Frases fluidas e naturais, ritmo médio.' };
+const ttsCache = new Map();
+router.post('/voice/transcribe', (req, res) => {
+  audioUp.single('audio')(req, res, async (err) => {
+    try {
+      if (err) return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'too_long' : 'bad_audio' });
+      if (!req.file || req.file.size < 800) return res.status(400).json({ error: 'no_audio' });
+      if (!process.env.OPENAI_API_KEY) return res.status(503).json({ error: 'voice_not_configured' });
+      if (limited(req, 'stt', 40, 3600 * 1000)) return res.status(429).json({ error: 'slow_down' });
+      const lang = ['ht', 'fr', 'en', 'es', 'pt'].includes(req.body.lang) ? req.body.lang : 'en';
+      const type = (req.file.mimetype || 'audio/webm').split(';')[0];
+      const ext = /mp4|m4a|aac/.test(type) ? 'm4a' : (/ogg/.test(type) ? 'ogg' : (/mpeg|mp3/.test(type) ? 'mp3' : (/wav/.test(type) ? 'wav' : 'webm')));
+      const fd = new FormData();
+      fd.append('model', process.env.TOUPATOU_STT_MODEL || 'gpt-4o-transcribe');
+      fd.append('prompt', STT_HINT[lang]);
+      if (lang !== 'ht') fd.append('language', lang);
+      fd.append('file', new Blob([req.file.buffer], { type }), 'voice.' + ext);
+      const r = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.OPENAI_API_KEY }, body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { console.error('[VOICE stt]', r.status, JSON.stringify(j).slice(0, 200)); return res.status(502).json({ error: 'stt_failed' }); }
+      res.json({ text: String(j.text || '').trim().slice(0, 600) });
+    } catch (e) { console.error('[VOICE stt]', e.message); res.status(500).json({ error: 'server' }); }
+  });
+});
+router.post('/voice/speak', async (req, res) => {
+  try {
+    const text = String((req.body && req.body.text) || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    const lang = ['ht', 'fr', 'en', 'es', 'pt'].includes(req.body && req.body.lang) ? req.body.lang : 'en';
+    if (!text) return res.status(400).json({ error: 'empty' });
+    if (!process.env.OPENAI_API_KEY) return res.status(503).json({ error: 'voice_not_configured' });
+    const k = crypto.createHash('sha1').update(lang + '|' + text).digest('hex');
+    let buf = ttsCache.get(k);
+    if (!buf) {
+      if (limited(req, 'tts', 40, 3600 * 1000)) return res.status(429).json({ error: 'slow_down' });
+      const r = await fetch('https://api.openai.com/v1/audio/speech', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.OPENAI_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: process.env.TOUPATOU_TTS_MODEL || 'gpt-4o-mini-tts', voice: 'coral', input: text, instructions: VOICE_INS[lang], response_format: 'mp3' }) });
+      if (!r.ok) { console.error('[VOICE tts]', r.status, (await r.text().catch(() => '')).slice(0, 200)); return res.status(502).json({ error: 'tts_failed' }); }
+      buf = Buffer.from(await r.arrayBuffer());
+      ttsCache.set(k, buf); if (ttsCache.size > 150) ttsCache.delete(ttsCache.keys().next().value);
+    }
+    res.set('Content-Type', 'audio/mpeg'); res.set('Cache-Control', 'public, max-age=86400'); res.send(buf);
+  } catch (e) { console.error('[VOICE tts]', e.message); res.status(500).json({ error: 'server' }); }
+});
+
 /* ── CONSOLE ── */
 router.use('/admin', requirePin);
 router.get('/admin/tp', async (req, res) => {
