@@ -7,12 +7,14 @@
             POST /ai                                TouPaTou AI (one question → intent + real price options)
             POST /alerts   GET /alerts/:id          create / read an alert (the id+token is the only key)
             POST /alerts/:id/stop                   one-tap stop
-   CONSOLE  GET/POST /admin/tp   GET /admin/alerts   GET/POST /admin/wa-template */
+   CONSOLE  GET/POST /admin/tp   GET/POST /admin/impact   GET /admin/impact/audit (read-only)   GET /admin/alerts   GET/POST /admin/wa-template */
 const express = require('express');
 const crypto = require('crypto');
 const TpConfig = require('../models/TpConfig');
 const PriceAlert = require('../models/PriceAlert');
 const { requirePin } = require('../utils/consolePin');
+const ImpactConfig = require('../models/ImpactConfig');
+const impact = require('../utils/impact');
 const tp = require('../utils/tpData');
 const router = express.Router();
 
@@ -314,6 +316,34 @@ router.post('/admin/tp', async (req, res) => {
     console.log('[TOUPATOU] Travelpayouts token set by ' + who);
     res.json({ ok: true, tokenTail: c.tokenTail });
   } catch (e) { console.error('[TOUPATOU]', e.message); res.status(500).json({ error: 'server' }); }
+});
+/* Impact.com partner API credentials (Account SID + Auth Token) - same rules as the Travelpayouts token */
+router.get('/admin/impact', async (req, res) => {
+  const c = await ImpactConfig.findOne({ key: 'main' }).lean();
+  res.set('Cache-Control', 'no-store');
+  res.json({ set: !!(c && c.sidEnc && c.tokenEnc) || !!(process.env.IMPACT_SID && process.env.IMPACT_TOKEN), sidHint: (c && c.sidHint) || '', tokenTail: (c && c.tokenTail) || '',
+    history: ((c && c.history) || []).slice(-5).reverse() });
+});
+router.post('/admin/impact', async (req, res) => {
+  try {
+    const b = req.body || {}, who = String(b.by || '').trim().slice(0, 60), sid = String(b.sid || '').trim(), token = String(b.token || '').trim();
+    if (!who) return res.status(400).json({ error: 'name_required' });
+    if (!/^[A-Za-z0-9]{16,64}$/.test(sid)) return res.status(400).json({ error: 'impact_bad_sid' });
+    if (!/^[A-Za-z0-9._~\-]{16,80}$/.test(token)) return res.status(400).json({ error: 'impact_bad_token' });
+    try { await impact.impactGet({ sid, token }, 'Campaigns', { PageSize: 1 }); }          /* prove it works before keeping it */
+    catch (e) { if (e.status === 401 || e.status === 403) return res.status(400).json({ error: 'impact_rejected' }); throw e; }
+    let c = await ImpactConfig.findOne({ key: 'main' }); if (!c) c = new ImpactConfig({ key: 'main' });
+    c.sidEnc = tp.enc(sid); c.sidHint = sid.slice(0, 4) + '…' + sid.slice(-4); c.tokenEnc = tp.enc(token); c.tokenTail = token.slice(-4);
+    c.history.push({ by: who + ' (konsòl)', change: 'Impact API set (SID ' + c.sidHint + ', token …' + c.tokenTail + ')' }); if (c.history.length > 30) c.history = c.history.slice(-30);
+    await c.save(); impact.resetCreds();
+    console.log('[TOUPATOU] Impact credentials set by ' + who);
+    res.json({ ok: true, sidHint: c.sidHint, tokenTail: c.tokenTail });
+  } catch (e) { console.error('[TOUPATOU impact]', e.message); res.status(502).json({ error: 'impact_unreachable' }); }
+});
+router.get('/admin/impact/audit', async (req, res) => {
+  const creds = await impact.getCreds(); res.set('Cache-Control', 'no-store');
+  if (!creds) return res.status(400).json({ error: 'impact_not_set' });
+  try { res.json(await impact.audit(creds)); } catch (e) { res.status(502).json({ error: 'impact_unreachable' }); }
 });
 router.get('/admin/alerts', async (req, res) => {
   const [active, total, sent] = await Promise.all([PriceAlert.countDocuments({ active: true }), PriceAlert.countDocuments({}),
