@@ -80,6 +80,11 @@ const AI_SYSTEM = [
   '- origin_iata / destination_iata: 3-letter IATA airport or city codes (e.g. PAP Port-au-Prince, CAP Cap-Haitien, MIA Miami, FLL Fort Lauderdale, NYC New York, BOS Boston, YUL/YMQ Montreal, PAR Paris, SDQ Santo Domingo, PUJ Punta Cana). Empty string when not stated or not inferable. Haitian names: Potoprens=PAP, Okap=CAP, Jakmel=JAK, Okay=CYA.',
   '- destination_name: the place name as a traveller would write it, for hotel/activity searches.',
   '- month: YYYY-MM of the trip. Use the current date given to resolve "next month", "in January", "for Christmas". Empty if unknown.',
+  '- depart_date: YYYY-MM-DD if the traveller gives a day or a relative day ("December 12", "next Friday", "next week" = the Monday of next week). Empty if only a month or nothing.',
+  '- flex_days: how many days before/after depart_date they accept (0 = exact day). "around", "flexible", "next week", "cheaper" usually mean 3-7. Default 0 when an exact day is given, 3 otherwise.',
+  '- return_date: YYYY-MM-DD if they give a return day, else empty.',
+  '- prefer: "cheapest" if they ask for cheaper/the lowest price, "direct" if they want non-stop, else "".',
+  'CONVERSATION: this may be a follow-up ("What about Fort Lauderdale?", "Find me something cheaper next week", "and for 3 people?"). Start from the previous search given below and change ONLY what the new message changes; keep everything else.',
   '- budget_usd: the budget per person in US dollars if given (convert roughly from HTG at 130 HTG = 1 USD, from EUR at 1.08), else 0.',
   '- travelers: number of people (default 1). trip_days: length of stay in days if given, else 0.',
   '- wants: which of flights, hotels, cars, experiences they need (at least flights if they talk about going somewhere).',
@@ -89,11 +94,12 @@ const AI_SYSTEM = [
 ].join('\n');
 const AI_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['language', 'origin_iata', 'destination_iata', 'destination_name', 'month', 'budget_usd', 'travelers', 'trip_days', 'wants', 'reply', 'clarify'],
+  required: ['language', 'origin_iata', 'destination_iata', 'destination_name', 'month', 'depart_date', 'flex_days', 'return_date', 'prefer', 'budget_usd', 'travelers', 'trip_days', 'wants', 'reply', 'clarify'],
   properties: {
     language: { type: 'string', enum: ['ht', 'fr', 'en', 'es', 'pt'] },
     origin_iata: { type: 'string' }, destination_iata: { type: 'string' }, destination_name: { type: 'string' },
-    month: { type: 'string' }, budget_usd: { type: 'number' }, travelers: { type: 'integer' }, trip_days: { type: 'integer' },
+    month: { type: 'string' }, depart_date: { type: 'string' }, flex_days: { type: 'integer' }, return_date: { type: 'string' }, prefer: { type: 'string', enum: ['cheapest', 'direct', ''] },
+    budget_usd: { type: 'number' }, travelers: { type: 'integer' }, trip_days: { type: 'integer' },
     wants: { type: 'array', items: { type: 'string', enum: ['flights', 'hotels', 'cars', 'experiences'] } },
     reply: { type: 'string' }, clarify: { type: 'string' }
   }
@@ -104,10 +110,11 @@ function aiClient() {
   if (!anthropicClient) { const Anthropic = require('@anthropic-ai/sdk').default; anthropicClient = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }); }
   return anthropicClient;
 }
-async function askModel(message, prev, lang) {
+async function askModel(message, prev, lang, history) {
   const client = aiClient(); if (!client) { const e = new Error('ai_not_configured'); e.code = 'ai_not_configured'; throw e; }
-  const ctx = 'Current date: ' + new Date().toISOString().slice(0, 10) + '. Page language: ' + lang + '.' +
-    (prev ? '\nPrevious search in this conversation (use it to fill what the new message leaves out): ' + JSON.stringify(prev) : '');
+  const ctx = 'Current date: ' + new Date().toISOString().slice(0, 10) + ' (' + new Date().toLocaleDateString('en-US', { weekday: 'long', timeZone: 'America/New_York' }) + '). Page language: ' + lang + '.' +
+    (history && history.length ? '\nEarlier messages from this traveller, oldest first: ' + JSON.stringify(history) : '') +
+    (prev ? '\nPrevious search in this conversation (keep what the new message does not change): ' + JSON.stringify(prev) : '');
   const req = { model: AI_MODEL(), max_tokens: 2000,
     output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
     system: AI_SYSTEM, messages: [{ role: 'user', content: ctx + '\n\nTraveller: ' + message }] };
@@ -128,20 +135,35 @@ router.post('/ai', async (req, res) => {
     const lang = ['ht', 'fr', 'en', 'es', 'pt'].includes(b.lang) ? b.lang : 'en';
     if (message.length < 2) return res.status(400).json({ error: 'empty' });
     if (limited(req, 'ai', 20, 3600 * 1000)) return res.status(429).json({ error: 'slow_down' });
-    const prev = b.prev && typeof b.prev === 'object' ? { origin_iata: String(b.prev.origin_iata || '').slice(0, 3), destination_iata: String(b.prev.destination_iata || '').slice(0, 3),
-      month: String(b.prev.month || '').slice(0, 7), budget_usd: Number(b.prev.budget_usd) || 0, travelers: Number(b.prev.travelers) || 1 } : null;
-    const intent = await askModel(message, prev, lang);
+    const P = b.prev && typeof b.prev === 'object' ? b.prev : null;
+    const prev = P ? { origin_iata: String(P.origin_iata || '').slice(0, 3), destination_iata: String(P.destination_iata || '').slice(0, 3), destination_name: String(P.destination_name || '').slice(0, 60),
+      month: String(P.month || '').slice(0, 7), depart_date: String(P.depart_date || '').slice(0, 10), flex_days: Number(P.flex_days) || 0, return_date: String(P.return_date || '').slice(0, 10),
+      budget_usd: Number(P.budget_usd) || 0, travelers: Number(P.travelers) || 1, trip_days: Number(P.trip_days) || 0, prefer: String(P.prefer || '').slice(0, 10) } : null;
+    const history = Array.isArray(b.history) ? b.history.slice(-4).map((x) => String(x || '').slice(0, 300)) : [];
+    const intent = await askModel(message, prev, lang, history);
     const o = String(intent.origin_iata || '').toUpperCase(), d = String(intent.destination_iata || '').toUpperCase();
     intent.origin_iata = tp.IATA.test(o) ? o : ''; intent.destination_iata = tp.IATA.test(d) ? d : '';
     if (!tp.MONTH.test(intent.month || '') || intent.month < nowMonth()) intent.month = '';
+    const DAY = /^20\d\d-\d\d-\d\d$/, todayS = new Date().toISOString().slice(0, 10);
+    if (!DAY.test(intent.depart_date || '') || intent.depart_date < todayS) intent.depart_date = '';
+    if (!DAY.test(intent.return_date || '') || intent.return_date < todayS || (intent.depart_date && intent.return_date <= intent.depart_date)) intent.return_date = '';
+    intent.flex_days = Math.max(0, Math.min(14, Number(intent.flex_days) || 0));
+    if (intent.depart_date && !intent.month) intent.month = intent.depart_date.slice(0, 7);
     const out = { intent, reply: intent.reply || '', clarify: intent.clarify || '', options: [], compare: [], prices: 'none' };
     const token = await tp.getToken();
     if (token && intent.origin_iata && intent.destination_iata && intent.origin_iata !== intent.destination_iata) {
-      const months = intent.month ? [intent.month] : [nowMonth(), monthAdd(nowMonth(), 1)];
+      /* the date window: an exact day ± flex_days, else the month, else this month + next */
+      let from = '', to = '';
+      if (intent.depart_date) { const f = intent.flex_days; const d0 = new Date(intent.depart_date + 'T12:00:00Z');
+        from = new Date(d0.getTime() - f * 864e5).toISOString().slice(0, 10); to = new Date(d0.getTime() + f * 864e5).toISOString().slice(0, 10); }
+      const months = from ? [...new Set([from.slice(0, 7), to.slice(0, 7)])] : (intent.month ? [intent.month] : [nowMonth(), monthAdd(nowMonth(), 1)]);
       let days = [];
       for (const m of months) { try { days = days.concat(await tp.tpGrouped(token, intent.origin_iata, intent.destination_iata, m, 'usd')); } catch (e) { if (e.code === 'bad_token') break; } }
       const today = new Date().toISOString().slice(0, 10);
-      days = days.filter((x) => x.date >= today).sort((a, b2) => a.price - b2.price);
+      days = days.filter((x) => x.date >= today && (!from || (x.date >= (from < today ? today : from) && x.date <= to)));
+      if (intent.prefer === 'direct' && days.some((x) => x.transfers === 0)) days = days.filter((x) => x.transfers === 0);
+      days.sort((a, b2) => a.price - b2.price);
+      out.window = from ? { from: from < today ? today : from, to } : null;
       const budget = Number(intent.budget_usd) || 0;
       const within = budget ? days.filter((x) => x.price <= budget) : days;
       out.options = (within.length ? within : days).slice(0, 3).map((x) => ({ origin: intent.origin_iata, destination: intent.destination_iata, date: x.date, price: x.price, airline: x.airline, transfers: x.transfers }));
@@ -150,6 +172,7 @@ router.post('/ai', async (req, res) => {
       if (go.length > 1 || gd.length > 1) {
         try { out.compare = (await comparePairs(token, go, gd, months[0], 'usd')).filter((p) => p.price).sort((a, b2) => a.price - b2.price).slice(0, 4); } catch (e) { /* calendar still works */ }
       }
+      if (!days.length && !out.prices) out.prices = 'none';
     } else if (!token) out.prices = 'not_configured';
     res.json(out);
   } catch (e) {
