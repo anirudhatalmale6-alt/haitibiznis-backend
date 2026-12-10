@@ -10,7 +10,7 @@ const { wrapEmail, esc } = require('./deliver');
 const { sendWhatsApp, configured: waConfigured } = require('./whatsappSend');
 
 const EVERY_MS = 6 * 3600 * 1000, BATCH = 300, TEMPLATE = 'toupatou_price_drop';
-const SITE = () => process.env.TOUPATOU_URL || 'https://haitibiznis.com/toupatou/';
+const SITE = () => process.env.TOUPATOU_URL || 'https://toupatou.global/';
 const link = (a) => SITE() + '?alert=' + a._id + '.' + a.stopToken;
 
 const TXT = {
