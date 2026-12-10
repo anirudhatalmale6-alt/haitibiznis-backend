@@ -1,89 +1,210 @@
-/* ═══ TOUPATOU - price calendar + airport comparison (Dec 2026) ═══════════════════════════════════════════════
+/* ═══ TOUPATOU API (Dec 2026) ══════════════════════════════════════════════════════════════════════════════
    Jeffery: "make the price calendar prominent and allow customers to easily compare alternative airports such as
-   PAP, CAP, MIA and FLL." Prices come from the Travelpayouts Data API: CACHED prices from recent searches (not live
-   quotes), so the pages say "from $X" and every click runs a live search. The token stays on this server.
-   PUBLIC   GET /api/toupatou/prices?origin=PAP&destination=MIA&month=2027-01&currency=usd   cheapest per day
-            GET /api/toupatou/compare?origins=PAP,CAP&destinations=MIA,FLL&month=2027-01        cheapest per pair
-   CONSOLE  GET/POST /api/toupatou/admin/tp   token status / set token (console code) */
+   PAP, CAP, MIA and FLL" (free) + "TouPaTou AI and email and WhatsApp price-drop alerts" ($10 milestone).
+   Prices = Travelpayouts Data API (utils/tpData.js): CACHED prices from recent searches, so every figure is "from"
+   and the search itself shows the live price. The AI never writes a price - prices are attached from the data.
+   PUBLIC   GET  /prices  /compare                  calendar + nearby airports
+            POST /ai                                TouPaTou AI (one question → intent + real price options)
+            POST /alerts   GET /alerts/:id          create / read an alert (the id+token is the only key)
+            POST /alerts/:id/stop                   one-tap stop
+   CONSOLE  GET/POST /admin/tp   GET /admin/alerts   GET/POST /admin/wa-template */
 const express = require('express');
 const crypto = require('crypto');
 const TpConfig = require('../models/TpConfig');
+const PriceAlert = require('../models/PriceAlert');
 const { requirePin } = require('../utils/consolePin');
+const tp = require('../utils/tpData');
 const router = express.Router();
 
-const KEY = crypto.createHash('sha256').update(String(process.env.INTERNAL_SERVICE_KEY || 'toupatou-local') + '|tp-token').digest();
-function enc(t) { const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', KEY, iv); const e = Buffer.concat([c.update(t, 'utf8'), c.final()]); return [iv, c.getAuthTag(), e].map((b) => b.toString('base64')).join('.'); }
-function dec(s) { try { const [iv, tag, e] = String(s).split('.').map((x) => Buffer.from(x, 'base64')); const d = crypto.createDecipheriv('aes-256-gcm', KEY, iv); d.setAuthTag(tag); return Buffer.concat([d.update(e), d.final()]).toString('utf8'); } catch (e) { return ''; } }
-
-let tokenCache = { t: null, at: 0 };
-async function getToken() {
-  if (process.env.TP_API_TOKEN) return process.env.TP_API_TOKEN;
-  if (tokenCache.t !== null && Date.now() - tokenCache.at < 60000) return tokenCache.t;
-  const c = await TpConfig.findOne({ key: 'main' }).lean();
-  tokenCache = { t: c && c.tokenEnc ? dec(c.tokenEnc) : '', at: Date.now() };
-  return tokenCache.t;
-}
-
-const IATA = /^[A-Z]{3}$/, MONTH = /^20\d\d-(0[1-9]|1[0-2])$/;
-const CURRENCIES = ['usd', 'eur', 'cad', 'gbp', 'brl', 'dop', 'mxn'];
-const cache = new Map();            /* key → { at, data } ; 6 h - these are cached prices anyway */
-const TTL = 6 * 3600 * 1000;
-
-async function tpGrouped(token, origin, destination, month, currency) {
-  const k = [origin, destination, month, currency].join('|');
-  const hit = cache.get(k); if (hit && Date.now() - hit.at < TTL) return hit.data;
-  const u = 'https://api.travelpayouts.com/aviasales/v3/grouped_prices?' + new URLSearchParams({
-    origin, destination, currency, departure_at: month, group_by: 'departure_at', token });
-  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 12000);
-  let r; try { r = await fetch(u, { signal: ctl.signal, headers: { 'Accept-Encoding': 'gzip' } }); } finally { clearTimeout(tm); }
-  if (r.status === 401) { const e = new Error('bad_token'); e.code = 'bad_token'; throw e; }
-  if (!r.ok) { const e = new Error('upstream_' + r.status); e.code = 'upstream'; throw e; }
-  const j = await r.json();
-  const raw = (j && j.data) || {};
-  const rows = (Array.isArray(raw) ? raw : Object.values(raw)).map((x) => ({
-    date: String(x.departure_at || '').slice(0, 10), price: Math.round(Number(x.price) || 0), airline: x.airline || '',
-    transfers: x.transfers != null ? x.transfers : null, duration: x.duration || null })).filter((x) => x.date && x.price > 0)
-    .sort((a, b) => a.date.localeCompare(b.date));
-  cache.set(k, { at: Date.now(), data: rows });
-  if (cache.size > 2000) cache.delete(cache.keys().next().value);
-  return rows;
-}
 function params(q) {
-  const month = MONTH.test(String(q.month || '')) ? q.month : new Date().toISOString().slice(0, 7);
-  const currency = CURRENCIES.includes(String(q.currency || '').toLowerCase()) ? String(q.currency).toLowerCase() : 'usd';
+  const month = tp.MONTH.test(String(q.month || '')) ? q.month : new Date().toISOString().slice(0, 7);
+  const currency = tp.CURRENCIES.includes(String(q.currency || '').toLowerCase()) ? String(q.currency).toLowerCase() : 'usd';
   return { month, currency };
+}
+function nowMonth() { return new Date().toISOString().slice(0, 7); }
+function monthAdd(m, n) { const d = new Date(m + '-15T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); }
+
+/* tiny per-IP limiter (AI calls cost money; alerts must not be sprayed) */
+const hits = new Map();
+function limited(req, bucket, max, windowMs) {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+  const k = bucket + '|' + ip, now = Date.now(), arr = (hits.get(k) || []).filter((t) => now - t < windowMs);
+  arr.push(now); hits.set(k, arr); if (hits.size > 5000) hits.delete(hits.keys().next().value);
+  return arr.length > max;
 }
 
 router.get('/prices', async (req, res) => {
   try {
     const origin = String(req.query.origin || '').toUpperCase(), destination = String(req.query.destination || '').toUpperCase();
-    if (!IATA.test(origin) || !IATA.test(destination) || origin === destination) return res.status(400).json({ error: 'bad_route' });
+    if (!tp.IATA.test(origin) || !tp.IATA.test(destination) || origin === destination) return res.status(400).json({ error: 'bad_route' });
     const { month, currency } = params(req.query);
-    const token = await getToken(); if (!token) return res.status(503).json({ error: 'not_configured' });
-    const days = await tpGrouped(token, origin, destination, month, currency);
-    const cheapest = days.reduce((m, d) => (!m || d.price < m.price ? d : m), null);
+    const token = await tp.getToken(); if (!token) return res.status(503).json({ error: 'not_configured' });
+    const days = await tp.tpGrouped(token, origin, destination, month, currency);
     res.set('Cache-Control', 'public, max-age=900');
-    res.json({ origin, destination, month, currency, days, cheapest, cached: true });
+    res.json({ origin, destination, month, currency, days, cheapest: tp.cheapest(days), cached: true });
   } catch (e) { res.status(e.code === 'bad_token' ? 503 : 502).json({ error: e.code || 'server' }); }
 });
 
+async function comparePairs(token, origins, destinations, month, currency) {
+  const pairs = [];
+  for (const o of origins) for (const d of destinations) if (o !== d) pairs.push([o, d]);
+  return Promise.all(pairs.slice(0, 12).map(async ([o, d]) => {
+    try { const m = tp.cheapest(await tp.tpGrouped(token, o, d, month, currency));
+      return { origin: o, destination: d, price: m ? m.price : null, date: m ? m.date : null, airline: m ? m.airline : '' };
+    } catch (e) { if (e.code === 'bad_token') throw e; return { origin: o, destination: d, price: null, date: null }; }
+  }));
+}
 router.get('/compare', async (req, res) => {
   try {
-    const list = (v) => [...new Set(String(v || '').toUpperCase().split(',').map((x) => x.trim()).filter((x) => IATA.test(x)))].slice(0, 4);
+    const list = (v) => [...new Set(String(v || '').toUpperCase().split(',').map((x) => x.trim()).filter((x) => tp.IATA.test(x)))].slice(0, 4);
     const origins = list(req.query.origins), destinations = list(req.query.destinations);
     if (!origins.length || !destinations.length) return res.status(400).json({ error: 'bad_route' });
     const { month, currency } = params(req.query);
-    const token = await getToken(); if (!token) return res.status(503).json({ error: 'not_configured' });
-    const pairs = [];
-    for (const o of origins) for (const d of destinations) if (o !== d) pairs.push([o, d]);
-    const out = await Promise.all(pairs.slice(0, 12).map(async ([o, d]) => {
-      try { const days = await tpGrouped(token, o, d, month, currency); const m = days.reduce((a, x) => (!a || x.price < a.price ? x : a), null);
-        return { origin: o, destination: d, price: m ? m.price : null, date: m ? m.date : null, airline: m ? m.airline : '' };
-      } catch (e) { if (e.code === 'bad_token') throw e; return { origin: o, destination: d, price: null, date: null }; }
-    }));
+    const token = await tp.getToken(); if (!token) return res.status(503).json({ error: 'not_configured' });
+    const out = await comparePairs(token, origins, destinations, month, currency);
     res.set('Cache-Control', 'public, max-age=900');
     res.json({ month, currency, pairs: out, cached: true });
   } catch (e) { res.status(e.code === 'bad_token' ? 503 : 502).json({ error: e.code || 'server' }); }
+});
+
+/* ═══ TOUPATOU AI ═══════════════════════════════════════════════════════════════════════════════════════════
+   One model call turns the traveller's sentence into a structured intent + a short friendly reply WITHOUT
+   prices; this server then attaches real prices (cheapest days within budget, nearby airports). So the AI can
+   never invent a fare. Model: claude-opus-5-5 at low effort by default (TOUPATOU_AI_MODEL to change). */
+const AI_MODEL = () => process.env.TOUPATOU_AI_MODEL || 'claude-opus-5-5';
+const AI_SYSTEM = [
+  'You are TouPaTou AI, the travel assistant of TouPaTou by HaitiBiznis (flights, hotels, car rentals, experiences).',
+  'Many users are Haitian or travel to/from Haiti. Users write in Haitian Creole, French, English, Spanish or Portuguese.',
+  'Read the traveller\'s message and fill the JSON fields:',
+  '- language: the language they wrote in (ht, fr, en, es or pt).',
+  '- origin_iata / destination_iata: 3-letter IATA airport or city codes (e.g. PAP Port-au-Prince, CAP Cap-Haitien, MIA Miami, FLL Fort Lauderdale, NYC New York, BOS Boston, YUL/YMQ Montreal, PAR Paris, SDQ Santo Domingo, PUJ Punta Cana). Empty string when not stated or not inferable. Haitian names: Potoprens=PAP, Okap=CAP, Jakmel=JAK, Okay=CYA.',
+  '- destination_name: the place name as a traveller would write it, for hotel/activity searches.',
+  '- month: YYYY-MM of the trip. Use the current date given to resolve "next month", "in January", "for Christmas". Empty if unknown.',
+  '- budget_usd: the budget per person in US dollars if given (convert roughly from HTG at 130 HTG = 1 USD, from EUR at 1.08), else 0.',
+  '- travelers: number of people (default 1). trip_days: length of stay in days if given, else 0.',
+  '- wants: which of flights, hotels, cars, experiences they need (at least flights if they talk about going somewhere).',
+  '- reply: 1-3 short friendly sentences in THEIR language saying what you will look for. NEVER state or guess any price, airline, schedule or availability - real prices are added below your reply by the system.',
+  '- clarify: if the origin, destination or month is missing, one short question in their language asking for it; else empty string.',
+  'If the message is not about travel, set reply to a short polite note (in their language) that you help with trips, and leave the other fields empty.'
+].join('\n');
+const AI_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['language', 'origin_iata', 'destination_iata', 'destination_name', 'month', 'budget_usd', 'travelers', 'trip_days', 'wants', 'reply', 'clarify'],
+  properties: {
+    language: { type: 'string', enum: ['ht', 'fr', 'en', 'es', 'pt'] },
+    origin_iata: { type: 'string' }, destination_iata: { type: 'string' }, destination_name: { type: 'string' },
+    month: { type: 'string' }, budget_usd: { type: 'number' }, travelers: { type: 'integer' }, trip_days: { type: 'integer' },
+    wants: { type: 'array', items: { type: 'string', enum: ['flights', 'hotels', 'cars', 'experiences'] } },
+    reply: { type: 'string' }, clarify: { type: 'string' }
+  }
+};
+let anthropicClient = null;
+function aiClient() {
+  if (!process.env.ANTHROPIC_API_KEY) return null;
+  if (!anthropicClient) { const Anthropic = require('@anthropic-ai/sdk').default; anthropicClient = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }); }
+  return anthropicClient;
+}
+async function askModel(message, prev, lang) {
+  const client = aiClient(); if (!client) { const e = new Error('ai_not_configured'); e.code = 'ai_not_configured'; throw e; }
+  const ctx = 'Current date: ' + new Date().toISOString().slice(0, 10) + '. Page language: ' + lang + '.' +
+    (prev ? '\nPrevious search in this conversation (use it to fill what the new message leaves out): ' + JSON.stringify(prev) : '');
+  const req = { model: AI_MODEL(), max_tokens: 2000,
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
+    system: AI_SYSTEM, messages: [{ role: 'user', content: ctx + '\n\nTraveller: ' + message }] };
+  let response;
+  try { response = await client.beta.messages.create(Object.assign({ betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }, req)); }
+  catch (e) {
+    /* a model/key that does not accept the refusal-fallback option must not take the assistant down */
+    if (e && e.status === 400 && /fallback/i.test(String(e.message))) response = await client.messages.create(req); else throw e;
+  }
+  if (response.stop_reason === 'refusal') { const e = new Error('refused'); e.code = 'refused'; throw e; }
+  const txt = (response.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  return JSON.parse(txt);
+}
+router.post('/ai', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const message = String(b.message || '').trim().slice(0, 600);
+    const lang = ['ht', 'fr', 'en', 'es', 'pt'].includes(b.lang) ? b.lang : 'en';
+    if (message.length < 2) return res.status(400).json({ error: 'empty' });
+    if (limited(req, 'ai', 20, 3600 * 1000)) return res.status(429).json({ error: 'slow_down' });
+    const prev = b.prev && typeof b.prev === 'object' ? { origin_iata: String(b.prev.origin_iata || '').slice(0, 3), destination_iata: String(b.prev.destination_iata || '').slice(0, 3),
+      month: String(b.prev.month || '').slice(0, 7), budget_usd: Number(b.prev.budget_usd) || 0, travelers: Number(b.prev.travelers) || 1 } : null;
+    const intent = await askModel(message, prev, lang);
+    const o = String(intent.origin_iata || '').toUpperCase(), d = String(intent.destination_iata || '').toUpperCase();
+    intent.origin_iata = tp.IATA.test(o) ? o : ''; intent.destination_iata = tp.IATA.test(d) ? d : '';
+    if (!tp.MONTH.test(intent.month || '') || intent.month < nowMonth()) intent.month = '';
+    const out = { intent, reply: intent.reply || '', clarify: intent.clarify || '', options: [], compare: [], prices: 'none' };
+    const token = await tp.getToken();
+    if (token && intent.origin_iata && intent.destination_iata && intent.origin_iata !== intent.destination_iata) {
+      const months = intent.month ? [intent.month] : [nowMonth(), monthAdd(nowMonth(), 1)];
+      let days = [];
+      for (const m of months) { try { days = days.concat(await tp.tpGrouped(token, intent.origin_iata, intent.destination_iata, m, 'usd')); } catch (e) { if (e.code === 'bad_token') break; } }
+      const today = new Date().toISOString().slice(0, 10);
+      days = days.filter((x) => x.date >= today).sort((a, b2) => a.price - b2.price);
+      const budget = Number(intent.budget_usd) || 0;
+      const within = budget ? days.filter((x) => x.price <= budget) : days;
+      out.options = (within.length ? within : days).slice(0, 3).map((x) => ({ origin: intent.origin_iata, destination: intent.destination_iata, date: x.date, price: x.price, airline: x.airline, transfers: x.transfers }));
+      out.prices = days.length ? (budget && !within.length ? 'over_budget' : 'ok') : 'none';
+      const go = tp.NEAR[intent.origin_iata] || [intent.origin_iata], gd = tp.NEAR[intent.destination_iata] || [intent.destination_iata];
+      if (go.length > 1 || gd.length > 1) {
+        try { out.compare = (await comparePairs(token, go, gd, months[0], 'usd')).filter((p) => p.price).sort((a, b2) => a.price - b2.price).slice(0, 4); } catch (e) { /* calendar still works */ }
+      }
+    } else if (!token) out.prices = 'not_configured';
+    res.json(out);
+  } catch (e) {
+    console.error('[TOUPATOU AI]', e.code || '', e.message);
+    res.status(e.code === 'ai_not_configured' ? 503 : (e.code === 'refused' ? 422 : 502)).json({ error: e.code || 'ai_failed' });
+  }
+});
+
+/* ═══ PRICE-DROP ALERTS ═════════════════════════════════════════════════════════════════════════════════════ */
+const looksLikeEmail = (s) => /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(String(s || '').trim());
+function cleanPhone(p) { const d = String(p || '').replace(/[^\d+]/g, ''); const n = d.replace(/\D/g, ''); return n.length >= 8 && n.length <= 15 ? (d.startsWith('+') ? d : (n.length === 8 ? '+509' + n : '+' + n)) : ''; }
+function alertView(a) { return { id: String(a._id), origin: a.origin, destination: a.destination, month: a.month, currency: a.currency, baseline: a.baseline, lastPrice: a.lastPrice,
+  active: a.active, email: a.email ? a.email.replace(/^(.).*(@.*)$/, '$1…$2') : '', phone: a.phone ? '…' + a.phone.slice(-4) : '', notifyCount: a.notifyCount, lang: a.lang }; }
+async function findByKey(id, t) {
+  if (!/^[a-f0-9]{24}$/.test(String(id)) || !t) return null;
+  const a = await PriceAlert.findById(id); if (!a) return null;
+  const ok = a.stopToken.length === String(t).length && crypto.timingSafeEqual(Buffer.from(a.stopToken), Buffer.from(String(t)));
+  return ok ? a : null;
+}
+router.post('/alerts', async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (limited(req, 'alert', 10, 3600 * 1000)) return res.status(429).json({ error: 'slow_down' });
+    const origin = String(b.origin || '').toUpperCase(), destination = String(b.destination || '').toUpperCase();
+    if (!tp.IATA.test(origin) || !tp.IATA.test(destination) || origin === destination) return res.status(400).json({ error: 'bad_route' });
+    const month = tp.MONTH.test(String(b.month || '')) ? b.month : nowMonth();
+    if (month < nowMonth()) return res.status(400).json({ error: 'past_month' });
+    const email = looksLikeEmail(b.email) ? String(b.email).trim().toLowerCase().slice(0, 120) : '';
+    const phone = cleanPhone(b.phone);
+    if (!email && !phone) return res.status(400).json({ error: 'contact_required' });
+    if (b.consent !== true) return res.status(400).json({ error: 'consent_required' });
+    const lang = ['ht', 'fr', 'en', 'es', 'pt'].includes(b.lang) ? b.lang : 'en';
+    const who = [email && { email }, phone && { phone }].filter(Boolean);
+    if (await PriceAlert.countDocuments({ active: true, $or: who }) >= 5) return res.status(400).json({ error: 'too_many_alerts' });
+    const dup = await PriceAlert.findOne({ active: true, origin, destination, month, $or: who });
+    if (dup) return res.json({ ok: true, existing: true, alert: alertView(dup), key: String(dup._id) + '.' + dup.stopToken });
+    let base = 0;
+    const token = await tp.getToken();
+    if (token) { try { const m = tp.cheapest(await tp.tpGrouped(token, origin, destination, month, 'usd')); base = m ? m.price : 0; } catch (e) {} }
+    const a = await PriceAlert.create({ origin, destination, month, email, phone, lang, baseline: base, lastPrice: base, stopToken: crypto.randomBytes(16).toString('hex') });
+    try { await require('../utils/priceAlertSweep').sendConfirmation(a); } catch (e) { console.error('[ALERT confirm]', e.message); }
+    console.log('[ALERT] new ' + origin + '-' + destination + ' ' + month);
+    res.json({ ok: true, alert: alertView(a), key: String(a._id) + '.' + a.stopToken });
+  } catch (e) { console.error('[ALERT]', e.message); res.status(500).json({ error: 'server' }); }
+});
+router.get('/alerts/:id', async (req, res) => {
+  const a = await findByKey(req.params.id, req.query.t).catch(() => null);
+  if (!a) return res.status(404).json({ error: 'not_found' });
+  res.set('Cache-Control', 'no-store'); res.json({ alert: alertView(a) });
+});
+router.post('/alerts/:id/stop', async (req, res) => {
+  const a = await findByKey(req.params.id, (req.body && req.body.t) || req.query.t).catch(() => null);
+  if (!a) return res.status(404).json({ error: 'not_found' });
+  if (a.active) { a.active = false; a.lastResult = 'stopped by traveller'; await a.save(); }
+  res.json({ ok: true, alert: alertView(a) });
 });
 
 /* ── CONSOLE ── */
@@ -100,17 +221,26 @@ router.post('/admin/tp', async (req, res) => {
     const token = String((req.body && req.body.token) || '').trim();
     if (!who) return res.status(400).json({ error: 'name_required' });
     if (!/^[A-Za-z0-9]{16,64}$/.test(token)) return res.status(400).json({ error: 'bad_format' });
-    /* prove it works before keeping it */
-    const m = new Date(); m.setUTCMonth(m.getUTCMonth() + 1);
-    try { await tpGrouped(token, 'PAP', 'MIA', m.toISOString().slice(0, 7), 'usd'); }
+    try { await tp.tpGrouped(token, 'PAP', 'MIA', monthAdd(nowMonth(), 1), 'usd', { fresh: true }); }      /* prove it works before keeping it */
     catch (e) { if (e.code === 'bad_token') return res.status(400).json({ error: 'token_rejected' }); }
     let c = await TpConfig.findOne({ key: 'main' }); if (!c) c = new TpConfig({ key: 'main' });
-    c.tokenEnc = enc(token); c.tokenTail = token.slice(-4);
+    c.tokenEnc = tp.enc(token); c.tokenTail = token.slice(-4);
     c.history.push({ by: who + ' (konsòl)', change: 'API token set (…' + token.slice(-4) + ')' }); if (c.history.length > 30) c.history = c.history.slice(-30);
-    await c.save(); tokenCache = { t: null, at: 0 }; cache.clear();
+    await c.save(); tp.resetToken();
     console.log('[TOUPATOU] Travelpayouts token set by ' + who);
     res.json({ ok: true, tokenTail: c.tokenTail });
   } catch (e) { console.error('[TOUPATOU]', e.message); res.status(500).json({ error: 'server' }); }
+});
+router.get('/admin/alerts', async (req, res) => {
+  const [active, total, sent] = await Promise.all([PriceAlert.countDocuments({ active: true }), PriceAlert.countDocuments({}),
+    PriceAlert.aggregate([{ $group: { _id: null, n: { $sum: '$notifyCount' } } }])]);
+  const wa = await require('../utils/priceAlertSweep').waTemplateStatus().catch((e) => ({ error: e.message }));
+  res.set('Cache-Control', 'no-store');
+  res.json({ active, total, alertsSent: (sent[0] && sent[0].n) || 0, whatsapp: wa });
+});
+router.post('/admin/wa-template', async (req, res) => {
+  try { res.json(await require('../utils/priceAlertSweep').createWaTemplates()); }
+  catch (e) { res.status(502).json({ error: e.message.slice(0, 300) }); }
 });
 
 module.exports = router;

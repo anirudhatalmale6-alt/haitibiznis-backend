@@ -166,6 +166,9 @@ mongoose.connect(MONGO_URI)
 
       /* A ticket must not depend on the buyer coming back from MonCash for its
          payment to be noticed. See utils/ticketSweep.js. */
+      /* TouPaTou price-drop alerts (Dec 2026) - see utils/priceAlertSweep.js */
+      if (process.env.NODE_ENV !== 'test') require('./utils/priceAlertSweep').startPriceAlertSweep();
+
       require('./utils/ticketSweep').startTicketSweep({
         reconcile: paymentsRouter.reconcile
       });
