@@ -5,7 +5,9 @@
    partner's own tracking is untouched; our click count is a beacon sent beside the click (PartnerClick).
    A homepage category tile appears only while it has at least one ACTIVE partner. Every change is logged. */
 const mongoose = require('mongoose');
-const CATEGORIES = ['hotels', 'travel', 'flights', 'packages', 'rides', 'dining', 'experiences', 'entertainment', 'training', 'shopping', 'car_rental'];
+/* TouPaTou Luxury (11 Dec 2026): lux_* categories = the 8 luxury cards; a partner's per-category link goes in `templates` */
+const LUX = ['lux_jets', 'lux_heli', 'lux_cars', 'lux_villas', 'lux_yachts', 'lux_estate', 'lux_vip', 'lux_concierge'];
+const CATEGORIES = ['hotels', 'travel', 'flights', 'packages', 'rides', 'dining', 'experiences', 'entertainment', 'training', 'shopping', 'car_rental'].concat(LUX);
 const SITES = ['tikelakay', 'toupatou'];      /* 9 Dec 2026: one approved link, shown on Tikè Lakay and/or TouPaTou */
 const historySchema = new mongoose.Schema({ _id: false, at: { type: Date, default: Date.now }, by: String, change: String }, { _id: false });
 const partnerSchema = new mongoose.Schema({
@@ -25,6 +27,7 @@ const partnerSchema = new mongoose.Schema({
   history: { type: [historySchema], default: [] }
 }, { timestamps: true });
 partnerSchema.statics.CATEGORIES = CATEGORIES;
+partnerSchema.statics.LUX = LUX;
 partnerSchema.statics.SITES = SITES;
 /* the partners Jeffery listed (8 Dec): Expedia active with his approved link, the rest waiting for theirs */
 partnerSchema.statics.SEED = [
@@ -45,6 +48,24 @@ partnerSchema.statics.seedIfEmpty = async function () {
   const rows = this.SEED.map((p) => Object.assign({ history: [{ by: 'setup', change: 'created' + (p.active ? ' (active)' : '') }] }, p));
   await this.insertMany(rows, { ordered: false }).catch(() => {});
   return rows.length;
+};
+/* VOMOS approved 11 Dec 2026 (affiliate 2409, AffiliateWP ?aff=). Added ONCE if missing - after that the console owns it.
+   campaign= shows in the VOMOS dashboard which TouPaTou card sent the customer. Shown on TouPaTou only. */
+partnerSchema.statics.LUX_SEED = [
+  { key: 'vomos', name: 'VOMOS', icon: '◆', categories: ['lux_jets', 'lux_cars', 'lux_villas', 'lux_yachts'], sites: ['toupatou'], sort: 1, active: true,
+    url: 'https://vomos.com/aff/2409/',
+    templates: { lux_jets: 'https://vomos.com/instant-quote/?aff=2409&campaign=toupatou-jets',
+      lux_cars: 'https://vomos.com/luxury-car-rentals/?aff=2409&campaign=toupatou-cars',
+      lux_villas: 'https://vomos.com/home-rentals/?aff=2409&campaign=toupatou-villas',
+      lux_yachts: 'https://vomos.com/yacht-charters/?aff=2409&campaign=toupatou-yachts' } }
+];
+partnerSchema.statics.ensureLuxury = async function () {
+  let n = 0;
+  for (const p of this.LUX_SEED) {
+    if (await this.exists({ key: p.key })) continue;
+    await this.create(Object.assign({ history: [{ by: 'setup', change: 'created (active) · VOMOS affiliate 2409 approved, Jeffery 11 Dec 2026' }] }, p)).then(() => n++).catch(() => {});
+  }
+  return n;
 };
 partnerSchema.methods.publicView = function () {
   return { key: this.key, name: this.name, icon: this.icon, categories: this.categories, url: this.url,

@@ -10,7 +10,7 @@ const { requirePin } = require('../utils/consolePin');
 const router = express.Router();
 
 let seeded = false;
-async function ensureSeed() { if (seeded) return; seeded = true; try { await Partner.seedIfEmpty(); } catch (e) { seeded = false; } }
+async function ensureSeed() { if (seeded) return; seeded = true; try { await Partner.seedIfEmpty(); await Partner.ensureLuxury(); } catch (e) { seeded = false; } }
 
 router.get('/', async (req, res) => {
   try {

@@ -86,6 +86,7 @@ const AI_SYSTEM = [
   '- flex_days: how many days before/after depart_date they accept (0 = exact day). "around", "flexible", "next week", "cheaper" usually mean 3-7. Default 0 when an exact day is given, 3 otherwise.',
   '- return_date: YYYY-MM-DD if they give a return day, else empty.',
   '- prefer: "cheapest" if they ask for cheaper/the lowest price, "direct" if they want non-stop, else "".',
+  '- luxury: if they ask for a LUXURY service, its category: "jets" (private jet, charter, empty leg, jet card), "heli" (helicopter), "cars" (exotic/luxury car, supercar, chauffeur, limousine), "villas" (luxury villa, private home, mansion rental), "yachts" (yacht, superyacht, boat charter), "estate" (buy luxury property, real estate), "vip" (VIP experience, VIP tickets, private tour, bottle service), "concierge" (anything else premium or a personal assistant request). Empty for ordinary travel (airline flights, normal hotels, rental cars). For a luxury request your reply must NOT promise prices: say you will show the best providers to request a quote.',
   'CONVERSATION: this may be a follow-up ("What about Fort Lauderdale?", "Find me something cheaper next week", "and for 3 people?"). Start from the previous search given below and change ONLY what the new message changes; keep everything else.',
   '- budget_usd: the budget per person in US dollars if given (convert roughly from HTG at 130 HTG = 1 USD, from EUR at 1.08), else 0.',
   '- travelers: number of people (default 1). trip_days: length of stay in days if given, else 0.',
@@ -96,11 +97,12 @@ const AI_SYSTEM = [
 ].join('\n');
 const AI_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['language', 'origin_iata', 'destination_iata', 'destination_name', 'month', 'depart_date', 'flex_days', 'return_date', 'prefer', 'budget_usd', 'travelers', 'trip_days', 'wants', 'reply', 'clarify'],
+  required: ['language', 'origin_iata', 'destination_iata', 'destination_name', 'month', 'depart_date', 'flex_days', 'return_date', 'prefer', 'luxury', 'budget_usd', 'travelers', 'trip_days', 'wants', 'reply', 'clarify'],
   properties: {
     language: { type: 'string', enum: ['ht', 'fr', 'en', 'es', 'pt'] },
     origin_iata: { type: 'string' }, destination_iata: { type: 'string' }, destination_name: { type: 'string' },
     month: { type: 'string' }, depart_date: { type: 'string' }, flex_days: { type: 'integer' }, return_date: { type: 'string' }, prefer: { type: 'string', enum: ['cheapest', 'direct', ''] },
+    luxury: { type: 'string', enum: ['', 'jets', 'heli', 'cars', 'villas', 'yachts', 'estate', 'vip', 'concierge'] },
     budget_usd: { type: 'number' }, travelers: { type: 'integer' }, trip_days: { type: 'integer' },
     wants: { type: 'array', items: { type: 'string', enum: ['flights', 'hotels', 'cars', 'experiences'] } },
     reply: { type: 'string' }, clarify: { type: 'string' }
@@ -112,9 +114,10 @@ function aiClient() {
   if (!anthropicClient) { const Anthropic = require('@anthropic-ai/sdk').default; anthropicClient = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }); }
   return anthropicClient;
 }
-async function askModel(message, prev, lang, history) {
+async function askModel(message, prev, lang, history, luxMode) {
   const client = aiClient(); if (!client) { const e = new Error('ai_not_configured'); e.code = 'ai_not_configured'; throw e; }
   const ctx = 'Current date: ' + new Date().toISOString().slice(0, 10) + ' (' + new Date().toLocaleDateString('en-US', { weekday: 'long', timeZone: 'America/New_York' }) + '). Page language: ' + lang + '.' +
+    (luxMode ? '\nThe traveller is browsing TouPaTou Luxury: when the request is ambiguous (e.g. "Miami Friday, 6 of us"), treat it as a luxury request and pick the closest luxury category.' : '') +
     (history && history.length ? '\nEarlier messages from this traveller, oldest first: ' + JSON.stringify(history) : '') +
     (prev ? '\nPrevious search in this conversation (keep what the new message does not change): ' + JSON.stringify(prev) : '');
   const req = { model: AI_MODEL(), max_tokens: 2000,
@@ -140,9 +143,10 @@ router.post('/ai', async (req, res) => {
     const P = b.prev && typeof b.prev === 'object' ? b.prev : null;
     const prev = P ? { origin_iata: String(P.origin_iata || '').slice(0, 3), destination_iata: String(P.destination_iata || '').slice(0, 3), destination_name: String(P.destination_name || '').slice(0, 60),
       month: String(P.month || '').slice(0, 7), depart_date: String(P.depart_date || '').slice(0, 10), flex_days: Number(P.flex_days) || 0, return_date: String(P.return_date || '').slice(0, 10),
-      budget_usd: Number(P.budget_usd) || 0, travelers: Number(P.travelers) || 1, trip_days: Number(P.trip_days) || 0, prefer: String(P.prefer || '').slice(0, 10) } : null;
+      budget_usd: Number(P.budget_usd) || 0, travelers: Number(P.travelers) || 1, trip_days: Number(P.trip_days) || 0, prefer: String(P.prefer || '').slice(0, 10),
+      luxury: String(P.luxury || '').slice(0, 10) } : null;
     const history = Array.isArray(b.history) ? b.history.slice(-4).map((x) => String(x || '').slice(0, 300)) : [];
-    const intent = await askModel(message, prev, lang, history);
+    const intent = await askModel(message, prev, lang, history, b.mode === 'lux');
     const o = String(intent.origin_iata || '').toUpperCase(), d = String(intent.destination_iata || '').toUpperCase();
     intent.origin_iata = tp.IATA.test(o) ? o : ''; intent.destination_iata = tp.IATA.test(d) ? d : '';
     if (!tp.MONTH.test(intent.month || '') || intent.month < nowMonth()) intent.month = '';
@@ -151,8 +155,10 @@ router.post('/ai', async (req, res) => {
     if (!DAY.test(intent.return_date || '') || intent.return_date < todayS || (intent.depart_date && intent.return_date <= intent.depart_date)) intent.return_date = '';
     intent.flex_days = Math.max(0, Math.min(14, Number(intent.flex_days) || 0));
     if (intent.depart_date && !intent.month) intent.month = intent.depart_date.slice(0, 7);
+    if (!['jets', 'heli', 'cars', 'villas', 'yachts', 'estate', 'vip', 'concierge'].includes(intent.luxury)) intent.luxury = '';
     const out = { intent, reply: intent.reply || '', clarify: intent.clarify || '', options: [], compare: [], prices: 'none' };
-    const token = await tp.getToken();
+    /* TouPaTou Luxury (11 Dec): a luxury request gets provider links on the page, never airline fares */
+    const token = intent.luxury ? null : await tp.getToken();
     if (token && intent.origin_iata && intent.destination_iata && intent.origin_iata !== intent.destination_iata) {
       /* the date window: an exact day ± flex_days, else the month, else this month + next */
       let from = '', to = '';
@@ -175,7 +181,8 @@ router.post('/ai', async (req, res) => {
         try { out.compare = (await comparePairs(token, go, gd, months[0], 'usd')).filter((p) => p.price).sort((a, b2) => a.price - b2.price).slice(0, 4); } catch (e) { /* calendar still works */ }
       }
       if (!days.length && !out.prices) out.prices = 'none';
-    } else if (!token) out.prices = 'not_configured';
+    } else if (intent.luxury) out.prices = 'luxury';
+    else if (!token) out.prices = 'not_configured';
     res.json(out);
   } catch (e) {
     console.error('[TOUPATOU AI]', e.code || '', e.message);
