@@ -59,8 +59,25 @@ partnerSchema.statics.LUX_SEED = [
       lux_villas: 'https://vomos.com/home-rentals/?aff=2409&campaign=toupatou-villas',
       lux_yachts: 'https://vomos.com/yacht-charters/?aff=2409&campaign=toupatou-yachts' } }
 ];
+/* Viator approved 11 Dec 2026 (Jeffery sent pid P00337227 / mcid 42383). Filled in ONLY while the seeded Viator row is still
+   empty (no link) - once Jennifer edits it, the console owns it. Powers Experiences (incl. Haiti), Helicopters and VIP. */
+const VI = 'pid=P00337227&mcid=42383&medium=link';
+partnerSchema.statics.VIATOR = {
+  url: 'https://www.viator.com/?' + VI + '&campaign=toupatou-global',
+  categories: ['experiences', 'lux_heli', 'lux_vip'],
+  templates: { experiences: 'https://www.viator.com/searchResults/all?text={where}&' + VI + '&campaign=toupatou-exp',
+    lux_heli: 'https://www.viator.com/searchResults/all?text=helicopter%20tour&' + VI + '&campaign=toupatou-heli',
+    lux_vip: 'https://www.viator.com/searchResults/all?text=VIP%20private%20tour&' + VI + '&campaign=toupatou-vip' }
+};
 partnerSchema.statics.ensureLuxury = async function () {
   let n = 0;
+  const v = await this.findOne({ key: 'viator' });
+  if (v && !v.url) {
+    const V = this.VIATOR;
+    v.url = V.url; v.categories = V.categories; v.templates = new Map(Object.entries(V.templates)); v.sites = ['toupatou']; v.active = true;
+    v.history.push({ by: 'setup', change: 'ACTIVATED · Viator affiliate P00337227 approved (Jeffery 11 Dec 2026) · experiences + lux_heli + lux_vip' });
+    await v.save().then(() => n++).catch(() => {});
+  }
   for (const p of this.LUX_SEED) {
     if (await this.exists({ key: p.key })) continue;
     await this.create(Object.assign({ history: [{ by: 'setup', change: 'created (active) · VOMOS affiliate 2409 approved, Jeffery 11 Dec 2026' }] }, p)).then(() => n++).catch(() => {});
