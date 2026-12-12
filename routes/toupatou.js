@@ -90,19 +90,21 @@ const AI_SYSTEM = [
   'CONVERSATION: this may be a follow-up ("What about Fort Lauderdale?", "Find me something cheaper next week", "and for 3 people?"). Start from the previous search given below and change ONLY what the new message changes; keep everything else.',
   '- budget_usd: the budget per person in US dollars if given (convert roughly from HTG at 130 HTG = 1 USD, from EUR at 1.08), else 0.',
   '- travelers: number of people (default 1). trip_days: length of stay in days if given, else 0.',
-  '- wants: which of flights, hotels, cars, experiences they need (at least flights if they talk about going somewhere).',
+  '- wants: which of flights, hotels, cars, experiences they need (at least flights if they talk about going somewhere). Tours, excursions, activities, things to do, sightseeing = experiences.',
+  '- activity: 1-5 ENGLISH search words for the tour/activity/experience they want, e.g. "Citadelle tour", "snorkeling", "food tour", "waterfall hike", "helicopter tour", "private helicopter charter", "VIP nightlife". For helicopters: "helicopter tour" if it is sightseeing, "private helicopter charter" if it is a private flight/transfer from A to B. Empty if none.',
   '- reply: 1-3 short friendly sentences in THEIR language saying what you will look for. NEVER state or guess any price, airline, schedule or availability - real prices are added below your reply by the system.',
   '- clarify: if the origin, destination or month is missing, one short question in their language asking for it; else empty string.',
   'If the message is not about travel, set reply to a short polite note (in their language) that you help with trips, and leave the other fields empty.'
 ].join('\n');
 const AI_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['language', 'origin_iata', 'destination_iata', 'destination_name', 'month', 'depart_date', 'flex_days', 'return_date', 'prefer', 'luxury', 'budget_usd', 'travelers', 'trip_days', 'wants', 'reply', 'clarify'],
+  required: ['language', 'origin_iata', 'destination_iata', 'destination_name', 'month', 'depart_date', 'flex_days', 'return_date', 'prefer', 'luxury', 'activity', 'budget_usd', 'travelers', 'trip_days', 'wants', 'reply', 'clarify'],
   properties: {
     language: { type: 'string', enum: ['ht', 'fr', 'en', 'es', 'pt'] },
     origin_iata: { type: 'string' }, destination_iata: { type: 'string' }, destination_name: { type: 'string' },
     month: { type: 'string' }, depart_date: { type: 'string' }, flex_days: { type: 'integer' }, return_date: { type: 'string' }, prefer: { type: 'string', enum: ['cheapest', 'direct', ''] },
     luxury: { type: 'string', enum: ['', 'jets', 'heli', 'cars', 'villas', 'yachts', 'estate', 'vip', 'concierge'] },
+    activity: { type: 'string' },
     budget_usd: { type: 'number' }, travelers: { type: 'integer' }, trip_days: { type: 'integer' },
     wants: { type: 'array', items: { type: 'string', enum: ['flights', 'hotels', 'cars', 'experiences'] } },
     reply: { type: 'string' }, clarify: { type: 'string' }
@@ -156,6 +158,7 @@ router.post('/ai', async (req, res) => {
     intent.flex_days = Math.max(0, Math.min(14, Number(intent.flex_days) || 0));
     if (intent.depart_date && !intent.month) intent.month = intent.depart_date.slice(0, 7);
     if (!['jets', 'heli', 'cars', 'villas', 'yachts', 'estate', 'vip', 'concierge'].includes(intent.luxury)) intent.luxury = '';
+    intent.activity = String(intent.activity || '').replace(/[^\p{L}\p{N} '&-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
     const out = { intent, reply: intent.reply || '', clarify: intent.clarify || '', options: [], compare: [], prices: 'none' };
     /* TouPaTou Luxury (11 Dec): a luxury request gets provider links on the page, never airline fares */
     const token = intent.luxury ? null : await tp.getToken();
