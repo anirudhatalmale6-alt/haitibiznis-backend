@@ -7,7 +7,7 @@
 const mongoose = require('mongoose');
 /* TouPaTou Luxury (11 Dec 2026): lux_* categories = the 8 luxury cards; a partner's per-category link goes in `templates` */
 const LUX = ['lux_jets', 'lux_heli', 'lux_cars', 'lux_villas', 'lux_yachts', 'lux_estate', 'lux_vip', 'lux_concierge'];
-const CATEGORIES = ['hotels', 'travel', 'flights', 'packages', 'rides', 'dining', 'experiences', 'entertainment', 'training', 'shopping', 'car_rental'].concat(LUX);
+const CATEGORIES = ['hotels', 'travel', 'flights', 'packages', 'rides', 'dining', 'experiences', 'entertainment', 'training', 'shopping', 'car_rental', 'transfers'].concat(LUX);
 const SITES = ['tikelakay', 'toupatou'];      /* 9 Dec 2026: one approved link, shown on Tikè Lakay and/or TouPaTou */
 const historySchema = new mongoose.Schema({ _id: false, at: { type: Date, default: Date.now }, by: String, change: String }, { _id: false });
 const partnerSchema = new mongoose.Schema({
@@ -69,8 +69,23 @@ partnerSchema.statics.VIATOR = {
     lux_heli: 'https://www.viator.com/searchResults/all?text=helicopter%20tour&' + VI + '&campaign=toupatou-heli',
     lux_vip: 'https://www.viator.com/searchResults/all?text=VIP%20private%20tour&' + VI + '&campaign=toupatou-vip' }
 };
+/* Airport transfers (Jeffery 13 Dec, his Travelpayouts links, marker 819670). One row per link: the "-tl" rows carry the
+   links he made for tikelakay.com, the others TouPaTou's. Intui: one link, both sites. Added ONCE if missing; console owns them. */
+partnerSchema.statics.TRANSFER_SEED = [
+  { key: 'gettransfer', name: 'GetTransfer', icon: '🚖', url: 'https://gettransfer.tpk.lu/IKRgRN8y', sites: ['toupatou'], sort: 20 },
+  { key: 'kiwitaxi', name: 'Kiwitaxi', icon: '🚕', url: 'https://kiwitaxi.tpk.lu/ar5Ryi6C', sites: ['toupatou'], sort: 21 },
+  { key: 'welcomepickups', name: 'Welcome Pickups', icon: '🧳', url: 'https://tpk.lu/fSRStw2p', sites: ['toupatou'], sort: 22 },
+  { key: 'intui', name: 'Intui.travel', icon: '🚐', url: 'https://intui.tpk.lu/T20GtbNF', sites: [], sort: 23 },
+  { key: 'gettransfer-tl', name: 'GetTransfer', icon: '🚖', url: 'https://gettransfer.tpk.lu/qn7hVfZd', sites: ['tikelakay'], sort: 24 },
+  { key: 'kiwitaxi-tl', name: 'Kiwitaxi', icon: '🚕', url: 'https://kiwitaxi.tpk.lu/qxT8gjih', sites: ['tikelakay'], sort: 25 },
+  { key: 'welcomepickups-tl', name: 'Welcome Pickups', icon: '🧳', url: 'https://tpk.lu/OWFYghS4', sites: ['tikelakay'], sort: 26 }
+];
 partnerSchema.statics.ensureLuxury = async function () {
   let n = 0;
+  for (const p of this.TRANSFER_SEED) {
+    if (await this.exists({ key: p.key })) continue;
+    await this.create(Object.assign({ categories: ['transfers'], active: true, history: [{ by: 'setup', change: 'created (active) · Travelpayouts transfer link from Jeffery, 13 Dec 2026' }] }, p)).then(() => n++).catch(() => {});
+  }
   const v = await this.findOne({ key: 'viator' });
   if (v && !v.url) {
     const V = this.VIATOR;

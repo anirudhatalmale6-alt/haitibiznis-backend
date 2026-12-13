@@ -90,7 +90,7 @@ const AI_SYSTEM = [
   'CONVERSATION: this may be a follow-up ("What about Fort Lauderdale?", "Find me something cheaper next week", "and for 3 people?"). Start from the previous search given below and change ONLY what the new message changes; keep everything else.',
   '- budget_usd: the budget per person in US dollars if given (convert roughly from HTG at 130 HTG = 1 USD, from EUR at 1.08), else 0.',
   '- travelers: number of people (default 1). trip_days: length of stay in days if given, else 0.',
-  '- wants: which of flights, hotels, cars, experiences they need (at least flights if they talk about going somewhere). Tours, excursions, activities, things to do, sightseeing = experiences.',
+  '- wants: which of flights, hotels, cars, experiences, transfers they need (at least flights if they talk about going somewhere). Tours, excursions, activities, things to do, sightseeing = experiences. Airport transfer, airport pickup, taxi or shuttle from/to the airport, private driver to the hotel = transfers.',
   '- activity: 1-5 ENGLISH search words for the tour/activity/experience they want, e.g. "Citadelle tour", "snorkeling", "food tour", "waterfall hike", "helicopter tour", "private helicopter charter", "VIP nightlife". For helicopters: "helicopter tour" if it is sightseeing, "private helicopter charter" if it is a private flight/transfer from A to B. Empty if none.',
   '- reply: 1-3 short friendly sentences in THEIR language saying what you will look for. NEVER state or guess any price, airline, schedule or availability - real prices are added below your reply by the system.',
   '- clarify: if the origin, destination or month is missing, one short question in their language asking for it; else empty string.',
@@ -106,7 +106,7 @@ const AI_SCHEMA = {
     luxury: { type: 'string', enum: ['', 'jets', 'heli', 'cars', 'villas', 'yachts', 'estate', 'vip', 'concierge'] },
     activity: { type: 'string' },
     budget_usd: { type: 'number' }, travelers: { type: 'integer' }, trip_days: { type: 'integer' },
-    wants: { type: 'array', items: { type: 'string', enum: ['flights', 'hotels', 'cars', 'experiences'] } },
+    wants: { type: 'array', items: { type: 'string', enum: ['flights', 'hotels', 'cars', 'experiences', 'transfers'] } },
     reply: { type: 'string' }, clarify: { type: 'string' }
   }
 };
