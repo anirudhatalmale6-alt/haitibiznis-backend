@@ -52,7 +52,7 @@ async function clicksByPartner(days) {
   const out = {}; rows.forEach((r) => { out[r._id] = r.n; }); return out;
 }
 function adminView(p, clicks) {
-  return { key: p.key, name: p.name, icon: p.icon, categories: p.categories, url: p.url, cities: Object.fromEntries(p.cities || []),
+  return { key: p.key, name: p.name, icon: p.icon, logo: p.logo || '', categories: p.categories, url: p.url, cities: Object.fromEntries(p.cities || []),
     countries: p.countries || [], sites: p.sites || [], templates: Object.fromEntries(p.templates || []), active: p.active, sort: p.sort, clicks30: clicks[p.key] || 0,
     updatedAt: p.updatedAt, history: (p.history || []).slice(-10).reverse() };
 }
@@ -83,6 +83,11 @@ router.post('/admin', async (req, res) => {
     const changes = [];
     if (b.name !== undefined && String(b.name).trim() && String(b.name).trim() !== p.name) { changes.push('name: ' + p.name + ' → ' + String(b.name).trim()); p.name = String(b.name).trim().slice(0, 60); }
     if (b.icon !== undefined && String(b.icon).trim() !== p.icon) { p.icon = String(b.icon).trim().slice(0, 8) || '🔗'; changes.push('icon'); }
+    if (b.logo !== undefined && String(b.logo).trim() !== (p.logo || '')) {
+      const lg = String(b.logo).trim().slice(0, 300);
+      if (lg && !/^https:\/\/[^\s"'<>]+$/i.test(lg)) return res.status(400).json({ error: 'logo_must_be_https' });
+      p.logo = lg; changes.push(lg ? 'logo' : 'logo removed');
+    }
     if (Array.isArray(b.categories)) {
       const cats = [...new Set(b.categories.filter((c) => Partner.CATEGORIES.includes(c)))];
       if (!cats.length) return res.status(400).json({ error: 'category_required' });

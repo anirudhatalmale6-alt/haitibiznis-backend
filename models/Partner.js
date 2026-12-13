@@ -14,6 +14,7 @@ const partnerSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true, match: /^[a-z0-9-]{2,30}$/ },
   name: { type: String, required: true, maxlength: 60, trim: true },
   icon: { type: String, default: '🔗', maxlength: 8 },
+  logo: { type: String, default: '', maxlength: 300, trim: true },                // 13 Dec: official brand logo (https image), shown instead of the icon
   categories: [{ type: String, enum: CATEGORIES }],
   url: { type: String, default: '', maxlength: 600, trim: true },                 // the approved affiliate link
   cities: { type: Map, of: String, default: {} },                                // optional city links: 'miami' -> url
@@ -82,9 +83,14 @@ partnerSchema.statics.TRANSFER_SEED = [
 ];
 partnerSchema.statics.ensureLuxury = async function () {
   let n = 0;
+  const LOGO = { gettransfer: 'gettransfer.svg', kiwitaxi: 'kiwitaxi.svg', welcomepickups: 'welcomepickups.svg', intui: 'intui.svg' };
+  for (const k of Object.keys(LOGO)) {          /* official logos (from the Travelpayouts brand pages), hosted on toupatou.global; only fills an empty logo */
+    const logo = 'https://toupatou.global/assets/brands/' + LOGO[k];
+    n += (await this.updateMany({ key: { $in: [k, k + '-tl'] }, $or: [{ logo: '' }, { logo: null }, { logo: { $exists: false } }] }, { $set: { logo } }).catch(() => ({ modifiedCount: 0 }))).modifiedCount || 0;
+  }
   for (const p of this.TRANSFER_SEED) {
     if (await this.exists({ key: p.key })) continue;
-    await this.create(Object.assign({ categories: ['transfers'], active: true, history: [{ by: 'setup', change: 'created (active) · Travelpayouts transfer link from Jeffery, 13 Dec 2026' }] }, p)).then(() => n++).catch(() => {});
+    await this.create(Object.assign({ categories: ['transfers'], active: true, logo: 'https://toupatou.global/assets/brands/' + p.key.replace(/-tl$/, '') + '.svg', history: [{ by: 'setup', change: 'created (active) · Travelpayouts transfer link from Jeffery, 13 Dec 2026' }] }, p)).then(() => n++).catch(() => {});
   }
   const v = await this.findOne({ key: 'viator' });
   if (v && !v.url) {
@@ -100,7 +106,7 @@ partnerSchema.statics.ensureLuxury = async function () {
   return n;
 };
 partnerSchema.methods.publicView = function () {
-  return { key: this.key, name: this.name, icon: this.icon, categories: this.categories, url: this.url,
+  return { key: this.key, name: this.name, icon: this.icon, logo: this.logo || '', categories: this.categories, url: this.url,
            cities: Object.fromEntries(this.cities || []), countries: this.countries || [], sites: this.sites || [],
            templates: Object.fromEntries(this.templates || []) };
 };
