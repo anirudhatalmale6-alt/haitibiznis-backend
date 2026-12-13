@@ -1314,7 +1314,7 @@ router.get('/admin/drivers/:id', async (req, res) => {
 });
 router.post('/admin/drivers/:id/:act', async (req, res) => {
   const act = req.params.act;
-  if (!UUID_RE.test(req.params.id) || !['approve', 'reject', 'agent', 'fix', 'oavct', 'document', 'welcome', 'edit', 'reopen', 'pin-reset'].includes(act)) return res.status(404).json({ error: 'not_found' });
+  if (!UUID_RE.test(req.params.id) || !['approve', 'reject', 'agent', 'fix', 'oavct', 'document', 'welcome', 'edit', 'reopen', 'pin-reset', 'categories'].includes(act)) return res.status(404).json({ error: 'not_found' });
   const b = req.body || {};
   let code = String(b.code || '').trim();
   /* An Ajan can be named by his badge number: it becomes his referral code. */
@@ -1329,7 +1329,8 @@ router.post('/admin/drivers/:id/:act', async (req, res) => {
     return res.status(w.status).json(w.data);
   }
   const r = await msw('POST', '/internal/console/' + req.params.id + '/' + act, { by: b.by, reason: b.reason, code, service: b.service,
-    docs: b.docs, note: b.note, expiry: b.expiry, doc_type: b.doc_type, image_data: b.image_data, fields: b.fields });
+    docs: b.docs, note: b.note, expiry: b.expiry, doc_type: b.doc_type, image_data: b.image_data, fields: b.fields,
+    categories: b.categories });
   /* 2 Nov 2026, Jeffery: after Jennifer's approval is saved, the welcome goes out by
      itself - ONCE, only on a NEW approval (not a change of services). WhatsApp is
      the only channel there is; until the Business number is connected the result
@@ -1359,6 +1360,63 @@ async function mppJob(method, path, body) {
 }
 /* 5 Nov 2026 (Jennifer could not find passenger-ride refunds anywhere): MsouWout ride refunds owed, listed and
    recorded from her console - the same 💸 tab as the parcel refunds. */
+/* ═══ MSOUWOUT: PRICES, PARTNERS, REPORT (Dec 2026) ═══════════════════════
+   Jennifer's console (msw-admin.html) -> here (console code, router.use('/admin', requirePin))
+   -> MsouWout's /internal/console routes behind INTERNAL_SERVICE_KEY. Only the paths listed
+   in MSW_CONSOLE are forwarded; nothing else on MsouWout can be reached through this. */
+async function mswConsole(method, path, body) {
+  const key = process.env.INTERNAL_SERVICE_KEY;
+  if (!key) return { status: 503, data: { error: 'link_unavailable' } };
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 90000);
+  try {
+    const o = { method, headers: { 'x-internal-key': key }, signal: ctl.signal };
+    if (body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
+    const r = await fetch(MSW_API + path, o);
+    if (r.status === 401 || r.status === 503) return { status: 503, data: { error: 'link_unavailable' } };
+    let data; try { data = await r.json(); } catch (e) { return { status: 502, data: { error: 'link_unavailable' } }; }
+    return { status: r.status, data };
+  } catch (e) { return { status: 503, data: { error: 'link_unavailable' } }; } finally { clearTimeout(t); }
+}
+router.get('/admin/msw/pricing', async (req, res) => {
+  const r = await mswConsole('GET', '/api/pricing/internal/console'); res.status(r.status).json(r.data);
+});
+router.post('/admin/msw/pricing/preview', async (req, res) => {
+  const r = await mswConsole('POST', '/api/pricing/internal/console/preview', { changes: (req.body || {}).changes || {} });
+  res.status(r.status).json(r.data);
+});
+router.post('/admin/msw/pricing/save', async (req, res) => {
+  const b = req.body || {};
+  const r = await mswConsole('POST', '/api/pricing/internal/console/save', { by: String(b.by || '').slice(0, 60), changes: b.changes || {} });
+  res.status(r.status).json(r.data);
+});
+
+/* Partners (car washes, media, influencers...) + the sustainability report - same door, same rules. */
+const PCODE_RE = /^[A-Za-z0-9-]{2,40}$/;
+router.get('/admin/msw/partners', async (req, res) => {
+  const r = await mswConsole('GET', '/api/partners/internal/console'); res.status(r.status).json(r.data);
+});
+router.post('/admin/msw/partners', async (req, res) => {
+  const b = req.body || {};
+  const r = await mswConsole('POST', '/api/partners/internal/console', { by: String(b.by || '').slice(0, 60), name: b.name, type: b.type,
+    code: b.code, contact_name: b.contact_name, contact_phone: b.contact_phone, payout_phone: b.payout_phone, notes: b.notes });
+  res.status(r.status).json(r.data);
+});
+router.get('/admin/msw/partners/:code/detail', async (req, res) => {
+  if (!PCODE_RE.test(req.params.code)) return res.status(404).json({ error: 'not_found' });
+  const r = await mswConsole('GET', '/api/partners/internal/console/' + encodeURIComponent(req.params.code) + '/detail'); res.status(r.status).json(r.data);
+});
+router.post('/admin/msw/partners/:code', async (req, res) => {
+  if (!PCODE_RE.test(req.params.code)) return res.status(404).json({ error: 'not_found' });
+  const b = req.body || {}, out = { by: String(b.by || '').slice(0, 60) };
+  ['discount_on', 'active', 'contact_name', 'contact_phone', 'payout_phone', 'notes'].forEach((k) => { if (k in b) out[k] = b[k]; });
+  const r = await mswConsole('POST', '/api/partners/internal/console/' + encodeURIComponent(req.params.code), out); res.status(r.status).json(r.data);
+});
+router.get('/admin/msw/report', async (req, res) => {
+  const d = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? v : '');
+  const q = '?from=' + d(req.query.from) + '&to=' + d(req.query.to);
+  const r = await mswConsole('GET', '/api/partners/internal/console-report' + q); res.status(r.status).json(r.data);
+});
+
 async function mswRides(method, path, body) {
   const key = process.env.INTERNAL_SERVICE_KEY;
   if (!key) return { status: 503, data: { error: 'link_unavailable' } };
