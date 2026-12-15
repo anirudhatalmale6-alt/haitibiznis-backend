@@ -81,6 +81,9 @@ partnerSchema.statics.TRANSFER_SEED = [
   { key: 'kiwitaxi-tl', name: 'Kiwitaxi', icon: '🚕', url: 'https://kiwitaxi.tpk.lu/qxT8gjih', sites: ['tikelakay'], sort: 25 },
   { key: 'welcomepickups-tl', name: 'Welcome Pickups', icon: '🧳', url: 'https://tpk.lu/OWFYghS4', sites: ['tikelakay'], sort: 26 }
 ];
+/* 15 Dec 2026: DiscoverCars (his own affiliate link, a_aid=TouPaTouGlobal), car rental on TouPaTou AND Tikè Lakay. Added once. */
+partnerSchema.statics.CAR_SEED = { key: 'discovercars', name: 'Discover Cars', icon: '🚙', categories: ['car_rental'], url: 'https://www.discovercars.com/?a_aid=TouPaTouGlobal',
+  logo: 'https://toupatou.global/assets/brands/discovercars.svg', sites: [], active: true, sort: 15 };
 partnerSchema.statics.ensureLuxury = async function () {
   let n = 0;
   const LOGO = { gettransfer: 'gettransfer.svg', kiwitaxi: 'kiwitaxi.svg', welcomepickups: 'welcomepickups.svg', intui: 'intui.svg' };
@@ -88,6 +91,13 @@ partnerSchema.statics.ensureLuxury = async function () {
     const logo = 'https://toupatou.global/assets/brands/' + LOGO[k];
     n += (await this.updateMany({ key: { $in: [k, k + '-tl'] }, $or: [{ logo: '' }, { logo: null }, { logo: { $exists: false } }] }, { $set: { logo } }).catch(() => ({ modifiedCount: 0 }))).modifiedCount || 0;
   }
+  /* the "Discover Cars" placeholder (seeded empty, 9 Dec) gets his link + logo, switched ON - only while it has no link yet */
+  const C = this.CAR_SEED;
+  n += (await this.updateOne({ key: C.key, $or: [{ url: '' }, { url: null }] },
+    { $set: { url: C.url, active: true, categories: C.categories }, $push: { history: { by: 'setup', change: 'link set + ON · DiscoverCars affiliate link from Jeffery, 15 Dec 2026' } } })
+    .catch(() => ({ modifiedCount: 0 }))).modifiedCount || 0;
+  if (!(await this.exists({ key: C.key }))) await this.create(Object.assign({ history: [{ by: 'setup', change: 'created (active) · DiscoverCars, 15 Dec 2026' }] }, C)).then(() => n++).catch(() => {});
+  n += (await this.updateMany({ key: C.key, $or: [{ logo: '' }, { logo: null }, { logo: { $exists: false } }] }, { $set: { logo: C.logo } }).catch(() => ({ modifiedCount: 0 }))).modifiedCount || 0;
   for (const p of this.TRANSFER_SEED) {
     if (await this.exists({ key: p.key })) continue;
     await this.create(Object.assign({ categories: ['transfers'], active: true, logo: 'https://toupatou.global/assets/brands/' + p.key.replace(/-tl$/, '') + '.svg', history: [{ by: 'setup', change: 'created (active) · Travelpayouts transfer link from Jeffery, 13 Dec 2026' }] }, p)).then(() => n++).catch(() => {});
